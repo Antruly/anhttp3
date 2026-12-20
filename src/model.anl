@@ -141,6 +141,11 @@
     (field voff u64)
     (field vlen u64))
 
+  (type struct h3_drain_stats
+    (field events u64)
+    (field headers u64)
+    (field data_bytes u64))
+
   (type struct str_result
     (field status i64)        ;; 0 incomplete, 1 ok, 2 error
     (field err u64)

@@ -133,22 +133,28 @@
     (let si (call conn_stream_count c))
     (let base (call stream_base si))
     (let oldlen (vec.len_u32 c))
-    (let newlen (add oldlen (const u64 32)))
-    (let ok (call vec_ensure c newlen))
-    (drop ok)
-    (if (gt oldlen base)
+    (let evb (call st_get c (const u64 59)))
+    (let new_evb (const u64 0))
+    ;; If the record slot would overlap the event area, shift pending events
+    ;; right just enough to fit it; otherwise reuse the gap left by a prior
+    ;; stream_remove without moving events.
+    (if (lt evb (add base (const u64 32)))
       (do
-        (let cp (vec.copy_within_u32 c (add base (const u64 32)) base (sub oldlen base)))
-        (drop cp))
-      (do))
-    (let j (const u64 0))
-    (while (lt j (const u64 32))
-      (do
-        (let s (vec.set_u32 c (add base j) (const u32 0)))
-        (drop s)
-        (set j (add j (const u64 1)))))
+        (let gapd (sub (add base (const u64 32)) evb))
+        (let newlen (add oldlen gapd))
+        (let ok (call vec_ensure c newlen))
+        (drop ok)
+        (if (gt oldlen evb)
+          (do
+            (let cp (vec.copy_within_u32 c (add evb gapd) evb (sub oldlen evb)))
+            (drop cp))
+          (do))
+        (set new_evb (add base (const u64 32))))
+      (do (set new_evb evb)))
+    (let fz (vec.fill_u32 c base (const u32 0) (const u64 32)))
+    (drop fz)
     (call st_set c (const u64 33) (add si (const u64 1)))
-    (call st_set c (const u64 59) (add base (const u64 32)))
+    (call st_set c (const u64 59) new_evb)
     (call stream_set64 c si (const u64 0) stream_id)
     (call stream_set c si (const u64 2) kind)
     (call stream_set c si (const u64 3) utype)
@@ -159,9 +165,6 @@
       (do
         (call st_set c (const u64 56) (const u64 0))))
     (return si))
-
-
-
 
   (fn stream_remove
     (doc "Remove stream slot si by swapping the last record into it.")
@@ -175,31 +178,22 @@
       (do
         (let bsrc (call stream_base last))
         (let bdst (call stream_base si))
-        (let j (const u64 0))
-        (while (lt j (const u64 32))
-          (do
-            (let v (vec.get_u32 c (add bsrc j) (const u32 0)))
-            (let ok (vec.set_u32 c (add bdst j) v))
-            (drop ok)
-            (set j (add j (const u64 1))))))
+        (let cp (vec.copy_within_u32 c bdst bsrc (const u64 32)))
+        (drop cp))
       (do))
     (let oldbase (call st_get c (const u64 59)))
     (let oldlen (vec.len_u32 c))
-    (let newbase (sub oldbase (const u64 32)))
-    (if (gt oldlen oldbase)
-      (do
-        (let cp (vec.copy_within_u32 c newbase oldbase (sub oldlen oldbase)))
-        (drop cp))
-      (do))
-    (let newlen (sub oldlen (const u64 32)))
-    (let r (vec.set_len_u32 c newlen))
-    (drop r)
     (call st_set c (const u64 33) last)
-    (call st_set c (const u64 59) newbase)
     (call st_set c (const u64 56) (const u64 0))
+    (if (gt oldlen oldbase)
+      (do (return (const unit)))
+      (do))
+    ;; No pending events: drop the trailing record slot and compact the event base.
+    (let newbase (add (const u64 64) (shl last (const u64 5))))
+    (let r (vec.set_len_u32 c newbase))
+    (drop r)
+    (call st_set c (const u64 59) newbase)
     (return (const unit)))
-
-
 
   ;; ------------------------------------------------------------------
   ;; Incremental QUIC varint reader stored in the record

@@ -11,11 +11,12 @@
           err_h3_stream_creation err_h3_closed_critical_stream err_qpack_decompression))
   (import "../src/util.anl" (only hex_decode hex_encode))
   (import "../src/conn.anl"
-    (only h3_conn_new h3_conn_free h3_recv_stream h3_recv_stream_full h3_fin_stream
+    (only h3_conn_new h3_conn_free h3_recv_stream h3_recv_stream_full h3_recv_stream_fast h3_fin_stream
           h3_recv_encoder_stream h3_cancel_stream h3_set_request_method
           h3_event_count h3_event_type h3_event_stream_id h3_event_flags h3_event_data
           h3_event_hdr_count h3_event_hdr_name h3_event_hdr_value h3_event_kv_count
-          h3_event_kv_id h3_event_kv_value h3_event_id h3_event_pop h3_event_clear
+          h3_event_kv_id h3_event_kv_value h3_event_id h3_event_pop h3_event_pop_summary
+          h3_event_clear h3_events_drain
           h3_emit h3_emit_settings h3_emit_goaway h3_emit_max_push_id h3_emit_cancel_push
           h3_emit_qpack_enc h3_emit_qpack_dec h3_emit_headers h3_emit_data h3_emit_push_promise
           h3_send_frame h3_send_headers h3_send_data h3_conn_role h3_conn_stream_count
@@ -255,12 +256,65 @@
     (call h3_conn_free s)
     (return (const unit)))
 
+  (fn test_fast_and_drain (params) (ret unit) (effects alloc abort)
+    (let c (call server_with_settings))
+    (let hblk (call hex_decode "0000c1d1d7500b6578616d706c652e636f6d"))
+    (let hf (call h3_emit_headers c hblk))
+    (let r1 (call h3_recv_stream_fast c (const u64 0) hf (const u64 0) (str.len hf) (const bool false)))
+    (call assert_eq_i64 (get r1 status) (call rx_ok))
+    (drop r1)
+    ;; second stream while the first HEADERS event is pending (exercises event gap handling)
+    (let r2 (call h3_recv_stream_fast c (const u64 4) hf (const u64 0) (str.len hf) (const bool false)))
+    (call assert_eq_i64 (get r2 status) (call rx_ok))
+    (drop r2)
+    (let ds1 (call h3_events_drain c))
+    (call assert_eq_u64 (get ds1 events) (const u64 2))
+    (call assert_eq_u64 (get ds1 headers) (const u64 8))
+    (call assert_eq_u64 (get ds1 data_bytes) (const u64 0))
+    (drop ds1)
+    ;; DATA frame split across header bytes (fallback) and payload chunk (fast path)
+    (let df (call h3_emit_data c "hello world" (const u64 0) (const u64 11)))
+    (let r3 (call h3_recv_stream_fast c (const u64 4) df (const u64 0) (const u64 2) (const bool false)))
+    (call assert_eq_i64 (get r3 status) (call rx_ok))
+    (drop r3)
+    (let r4 (call h3_recv_stream_fast c (const u64 4) df (const u64 2) (const u64 11) (const bool false)))
+    (call assert_eq_i64 (get r4 status) (call rx_ok))
+    (drop r4)
+    (let ds2 (call h3_events_drain c))
+    (call assert_eq_u64 (get ds2 events) (const u64 1))
+    (call assert_eq_u64 (get ds2 headers) (const u64 0))
+    (call assert_eq_u64 (get ds2 data_bytes) (const u64 11))
+    (drop ds2)
+    ;; single-event summary pop returns type and data length
+    (let df2 (call h3_emit_data c "abc" (const u64 0) (const u64 3)))
+    (let r5 (call h3_recv_stream_fast c (const u64 4) df2 (const u64 0) (str.len df2) (const bool false)))
+    (call assert_eq_i64 (get r5 status) (call rx_ok))
+    (drop r5)
+    (let ps (call h3_event_pop_summary c))
+    (call assert_eq_u64 ps (const u64 8589934595))
+    (call assert_eq_u64 (call h3_event_count c) (const u64 0))
+    ;; FIN fallback emits end_stream and removes the stream with an event pending
+    (let r6 (call h3_recv_stream_fast c (const u64 4) "" (const u64 0) (const u64 0) (const bool true)))
+    (call assert_eq_i64 (get r6 status) (call rx_ok))
+    (drop r6)
+    (let ds3 (call h3_events_drain c))
+    (call assert_eq_u64 (get ds3 events) (const u64 1))
+    (call assert_eq_u64 (get ds3 headers) (const u64 0))
+    (call assert_eq_u64 (get ds3 data_bytes) (const u64 0))
+    (drop ds3)
+    (call assert_eq_u64 (call h3_conn_stream_count c) (const u64 2))
+    (call h3_conn_free c)
+    (let c2 (call server_with_settings))
+    (call h3_conn_free c2)
+    (return (const unit)))
+
   (fn main (params) (ret u32) (effects io alloc abort)
     (call test_basic)
     (call test_errors)
     (call test_blocked_out_of_order)
     (call test_client_response)
     (call test_control_events)
+    (call test_fast_and_drain)
     (println "conn_test: ALL OK")
     (return (const u32 0)))
 )
