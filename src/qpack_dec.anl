@@ -2,7 +2,7 @@
   (module anhttp3.qpack_dec)
 
   (import "model.anl"
-    (only qpack_result str_result u64_result field_line_result field_line_span
+    (only qpack_result str_result u64_result buf_result field_line_result field_line_span
           qp_err qp_ok qp_blocked
           err_qpack_decompression err_qpack_encoder_stream err_h3_excessive_load
           handle_to_lo handle_to_hi handle_from
@@ -62,6 +62,8 @@
     (let ov (vec.new_u32 (const u64 64)))
     (call st_set_handle h (const u64 22) ov)
     (call st_set64 h (const u64 24) (const u64 0))
+    (call st_set h (const u64 26) (const u64 0))
+    (call st_set h (const u64 27) (const u64 0))
     (return h))
 
   (fn qpack_dec_set_max_field_section_size
@@ -93,6 +95,8 @@
     (vec.free_u32 pv)
     (let ov (call st_get_handle h (const u64 22)))
     (vec.free_u32 ov)
+    (let shb (call st_get_handle h (const u64 26)))
+    (if (ne shb (const i64 0)) (do (bytes.free shb)) (do))
     (call dt_free h)
     (vec.free_u32 h)
     (return (const unit)))
@@ -191,9 +195,33 @@
   ;; Field string decoder: H bit + 7-bit prefixed length + bytes
   ;; ------------------------------------------------------------------
 
+  ;; Decode a Huffman string into an owned string using a reusable scratch
+  ;; bytes buffer stored in decoder state (words 26..27).
+  (fn dec_huff_owned
+    (params (h i64) (s string) (off u64) (len u64))
+    (ret buf_result)
+    (effects alloc)
+    (let sb (call st_get_handle h (const u64 26)))
+    (let sb2 sb)
+    (if (eq sb2 (const i64 0))
+      (do
+        (set sb2 (bytes.new (const u64 256)))
+        (call st_set_handle h (const u64 26) sb2))
+      (do))
+    (let tr (bytes.truncate sb2 (const u64 0)))
+    (drop tr)
+    (let ok (call huffman_decode_append sb2 s off len))
+    (if ok
+      (do
+        (let dlen (bytes.len sb2))
+        (let out (bytes.slice_to_string sb2 (const u64 0) dlen))
+        (return (make buf_result (field ok (const bool true)) (field data out))))
+      (do (return (make buf_result (field ok (const bool false)) (field data ""))))))
+
   (fn qpack_read_string
+    (inline)
     (doc "Read a QPACK string (Huffman flag + 7-bit length). status 0 incomplete, 1 ok, 2 error.")
-    (params (s string) (off u64) (limit u64))
+    (params (h i64) (s string) (off u64) (limit u64))
     (ret str_result)
     (effects alloc)
     (if (ge off limit)
@@ -221,7 +249,7 @@
     (let nxt (add lpos lval))
     (if (ne hbit (const u64 0))
       (do
-        (let hr (call huffman_decode s lpos lval))
+        (let hr (call dec_huff_owned h s lpos lval))
         (let hok (get hr ok))
         (let hdata (get hr data))
         (drop hr)
@@ -606,11 +634,13 @@
               (field value (add ric dval)) (field pos dpos))))
 
   (fn dec_decode_block
-    (doc "Decode a complete QPACK field section block into spans/body.")
-    (params (h i64) (stream_id u64) (block string) (spans i64))
+    (doc "Decode a complete QPACK field section block into spans and the bytes buffer hb; body is a view into hb on success.")
+    (params (h i64) (stream_id u64) (block string) (spans i64) (hb i64))
     (ret qpack_result)
     (effects alloc)
     (vec.clear_u32 spans)
+    (let tr0 (bytes.truncate hb (const u64 0)))
+    (drop tr0)
     (let err (const u64 0))
     (if (ne (call st_get h (const u64 14)) (const u64 0))
       (do
@@ -660,7 +690,6 @@
                       (field hdr_count (const u64 0)) (field ric ric))))
           (do)))
       (do))
-    (let hb (bytes.new (add (shl (str.len block) (const u64 1)) (const u64 64))))
     (let hcount (const u64 0))
     (let fsize (const u64 0))
     (let fmax (call st_get64 h (const u64 16)))
@@ -692,13 +721,11 @@
                     (drop spok)))))))))
     (if (ne err (const u64 0))
       (do
-        (bytes.free hb)
         (vec.clear_u32 spans)
         (call dec_mark_bad h err)
         (return (make qpack_result (field status (call qp_err)) (field err err)
                   (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0))))) (do))
-    (let body (bytes.take_string hb))
-    (bytes.free hb)
+    (let body (bytes.as_string hb (const u64 0) (bytes.len hb)))
     (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
               (field body body) (field hdr_count hcount) (field ric ric))))
 
@@ -732,12 +759,12 @@
     (effects alloc)
     (return (call st_get h (const u64 13))))
 
-  (fn qpack_dec_decode_section
-    (doc "Decode a complete QPACK field section from block; appends 4 u32 spans per field to spans.")
-    (params (h i64) (stream_id u64) (block string) (spans i64))
+  (fn qpack_dec_decode_section_into
+    (doc "Decode a QPACK field section into spans and caller-provided bytes buffer hb; result.body is a view valid until hb is modified.")
+    (params (h i64) (stream_id u64) (block string) (spans i64) (hb i64))
     (ret qpack_result)
     (effects alloc)
-    (let res (call dec_decode_block h stream_id block spans))
+    (let res (call dec_decode_block h stream_id block spans hb))
     (let st (get res status))
     (let er (get res err))
     (let body (get res body))
@@ -777,6 +804,30 @@
     (return (make qpack_result (field status (call qp_err)) (field err er)
               (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)))))
 
+  (fn qpack_dec_decode_section
+    (doc "Decode a complete QPACK field section from block; appends 4 u32 spans per field to spans.")
+    (params (h i64) (stream_id u64) (block string) (spans i64))
+    (ret qpack_result)
+    (effects alloc)
+    (let hb (bytes.new (add (shl (str.len block) (const u64 1)) (const u64 64))))
+    (let res (call qpack_dec_decode_section_into h stream_id block spans hb))
+    (let st (get res status))
+    (let er (get res err))
+    (let bodyv (get res body))
+    (let hc (get res hdr_count))
+    (let ric (get res ric))
+    (drop res)
+    (if (eq st (call qp_ok))
+      (do
+        (let body (bytes.take_string hb))
+        (bytes.free hb)
+        (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
+                  (field body body) (field hdr_count hc) (field ric ric)))) (do))
+    (drop bodyv)
+    (bytes.free hb)
+    (return (make qpack_result (field status st) (field err er)
+              (field body "") (field hdr_count hc) (field ric ric))))
+
   (fn qpack_dec_resume
     (doc "Resume decoding a blocked stream section. Returns qp_ok, qp_blocked or qp_err (err=0 when no pending section).")
     (params (h i64) (stream_id u64) (spans i64))
@@ -790,24 +841,30 @@
         (return (make qpack_result (field status (call qp_err)) (field err (const u64 0))
                   (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0))))) (do))
     (let block (call pending_get pv idx))
-    (let res (call dec_decode_block h stream_id block spans))
+    (let hb (bytes.new (add (shl (str.len block) (const u64 1)) (const u64 64))))
+    (let res (call dec_decode_block h stream_id block spans hb))
     (let st (get res status))
     (let er (get res err))
-    (let body (get res body))
+    (let bodyv (get res body))
     (let hc (get res hdr_count))
     (let ric (get res ric))
     (drop res)
     (if (eq st (call qp_blocked))
       (do
+        (bytes.free hb)
         (return (make qpack_result (field status (call qp_blocked)) (field err (const u64 0))
                   (field body "") (field hdr_count (const u64 0)) (field ric ric)))) (do))
     (call pending_remove pv idx)
     (call st_set h (const u64 13) (sub (call st_get h (const u64 13)) (const u64 1)))
     (if (eq st (call qp_ok))
       (do
+        (let body (bytes.take_string hb))
+        (bytes.free hb)
         (if (gt ric (const u64 0)) (do (call dec_emit_ack h stream_id ric)) (do))
         (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
                   (field body body) (field hdr_count hc) (field ric ric)))) (do))
+    (drop bodyv)
+    (bytes.free hb)
     (return (make qpack_result (field status (call qp_err)) (field err er)
               (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)))))
 
@@ -916,14 +973,14 @@
     (let name "")
     (if hname
       (do
-        (let hr (call huffman_decode s nstart nlen))
+        (let hr (call dec_huff_owned h s nstart nlen))
         (let hok (get hr ok))
         (let hdata (get hr data))
         (drop hr)
         (if hok (do (set name hdata)) (do (return (call es_err)))))
       (do (set name (str.slice s nstart nlen))))
     (let vpos0 (add nstart nlen))
-    (let vr (call qpack_read_string s vpos0 limit))
+    (let vr (call qpack_read_string h s vpos0 limit))
     (let vst (get vr status))
     (let value (get vr data))
     (let vpos (get vr pos))
@@ -962,7 +1019,7 @@
         (if (lt idx cnt)
           (do (set name (call dt_get_name_rel h idx)))
           (do (return (call es_err))))))
-    (let vr (call qpack_read_string s ipos limit))
+    (let vr (call qpack_read_string h s ipos limit))
     (let vst (get vr status))
     (let value (get vr data))
     (let vpos (get vr pos))
