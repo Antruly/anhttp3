@@ -1,0 +1,222 @@
+(anl 1
+  (module anhttp3.frame)
+
+  (import "model.anl"
+    (only u64_result h3_frame
+          ft_settings set_qpack_max_table_capacity set_max_field_section_size
+          set_qpack_blocked_streams set_enable_connect_protocol set_h3_datagram
+          role_client err_h3_frame_error err_h3_settings_error))
+
+  ;; QUIC variable-length integer (RFC 9000 section 16), two most significant
+  ;; bits select the length: 1, 2, 4 or 8 bytes, 6/14/30/62 payload bits.
+
+  (fn varint_size
+    (params (v u64))
+    (ret u64)
+    (effects)
+    (if (lt v (const u64 64)) (do (return (const u64 1))) (do))
+    (if (lt v (const u64 16384)) (do (return (const u64 2))) (do))
+    (if (lt v (const u64 1073741824)) (do (return (const u64 4))) (do))
+    (return (const u64 8)))
+
+  (fn varint_put
+    (doc "Append v as a QUIC varint to bytes handle hb; false when v exceeds 2^62-1.")
+    (params (hb i64) (v u64))
+    (ret bool)
+    (effects alloc)
+    (if (gt v (const u64 4611686018427387903))
+      (do (return (const bool false))) (do))
+    (if (lt v (const u64 64))
+      (do (return (bytes.append_u8 hb (cast wrap u32 v)))) (do))
+    (if (lt v (const u64 16384))
+      (do
+        (let w0 (bor (const u64 64) (shr v (const u64 8))))
+        (let w1 (band v (const u64 255)))
+        (return (bytes.append2_u8 hb (cast wrap u32 w0) (cast wrap u32 w1)))) (do))
+    (if (lt v (const u64 1073741824))
+      (do
+        (let x0 (bor (const u64 128) (shr v (const u64 24))))
+        (let x1 (band (shr v (const u64 16)) (const u64 255)))
+        (let x2 (band (shr v (const u64 8)) (const u64 255)))
+        (let x3 (band v (const u64 255)))
+        (let ox1 (bytes.append2_u8 hb (cast wrap u32 x0) (cast wrap u32 x1)))
+        (let ox2 (bytes.append2_u8 hb (cast wrap u32 x2) (cast wrap u32 x3)))
+        (return (and ox1 ox2))) (do))
+    (let f0 (bor (const u64 192) (shr v (const u64 56))))
+    (let f1 (band (shr v (const u64 48)) (const u64 255)))
+    (let f2 (band (shr v (const u64 40)) (const u64 255)))
+    (let f3 (band (shr v (const u64 32)) (const u64 255)))
+    (let f4 (band (shr v (const u64 24)) (const u64 255)))
+    (let f5 (band (shr v (const u64 16)) (const u64 255)))
+    (let f6 (band (shr v (const u64 8)) (const u64 255)))
+    (let f7 (band v (const u64 255)))
+    (let ok1 (bytes.append2_u8 hb (cast wrap u32 f0) (cast wrap u32 f1)))
+    (let ok2 (bytes.append2_u8 hb (cast wrap u32 f2) (cast wrap u32 f3)))
+    (let ok3 (bytes.append2_u8 hb (cast wrap u32 f4) (cast wrap u32 f5)))
+    (let ok4 (bytes.append2_u8 hb (cast wrap u32 f6) (cast wrap u32 f7)))
+    (return (and ok1 (and ok2 (and ok3 ok4)))))
+
+  (fn varint_get
+    (doc "Read a QUIC varint from s[off..limit); status 0 means incomplete.")
+    (params (s string) (off u64) (limit u64))
+    (ret u64_result)
+    (effects alloc)
+    (if (ge off limit)
+      (do
+        (return (make u64_result (field status (const i64 0)) (field err (const u64 0))
+                  (field value (const u64 0)) (field pos off)))) (do))
+    (let first (cast wrap u64 (str.byte_at s off)))
+    (let tag (shr first (const u64 6)))
+    (let nbytes (shl (const u64 1) tag))
+    (if (gt (add off nbytes) limit)
+      (do
+        (return (make u64_result (field status (const i64 0)) (field err (const u64 0))
+                  (field value (const u64 0)) (field pos off)))) (do))
+    (let v (band first (const u64 63)))
+    (let i (const u64 1))
+    (while (lt i nbytes)
+      (do
+        (let b (cast wrap u64 (str.byte_at s (add off i))))
+        (set v (bor (shl v (const u64 8)) b))
+        (set i (add i (const u64 1)))))
+    (return (make u64_result (field status (const i64 1)) (field err (const u64 0))
+              (field value v) (field pos (add off nbytes)))))
+
+  (fn varint_read_value
+    (doc "Read a complete QUIC varint from s[off..limit). If incomplete, value is 0 and next is off; ok is false; return value and next via caller pattern not available, so this helper returns value or 0.")
+    (params (s string) (off u64) (limit u64))
+    (ret u64)
+    (effects alloc)
+    (let r (call varint_get s off limit))
+    (let st (get r status))
+    (let v (get r value))
+    (drop r)
+    (if (eq st (const i64 1)) (do (return v)) (do))
+    (return (const u64 0)))
+
+  (fn frame_header_put
+    (doc "Append an HTTP/3 frame header (type, length QUIC varints) to hb.")
+    (params (hb i64) (ftype u64) (payload_len u64))
+    (ret bool)
+    (effects alloc)
+    (let ok1 (call varint_put hb ftype))
+    (let ok2 (call varint_put hb payload_len))
+    (return (and ok1 ok2)))
+
+  (fn frame_parse
+    (doc "Parse one complete HTTP/3 frame from s[off..off+len]. status: 0 incomplete, 1 frame, 2 error.")
+    (params (s string) (off u64) (len u64))
+    (ret h3_frame)
+    (effects alloc)
+    (let limit (add off len))
+    (let tr (call varint_get s off limit))
+    (let tst (get tr status))
+    (let tval (get tr value))
+    (let tpos (get tr pos))
+    (drop tr)
+    (if (eq tst (const i64 0))
+      (do
+        (return (make h3_frame (field status (const i64 0)) (field err (const u64 0))
+                  (field ftype (const u64 0)) (field flen (const u64 0))
+                  (field payload_off (const u64 0)) (field payload_len (const u64 0))
+                  (field header_len (const u64 0))))) (do))
+    (let lr (call varint_get s tpos limit))
+    (let lst (get lr status))
+    (let lval (get lr value))
+    (let lpos (get lr pos))
+    (drop lr)
+    (if (eq lst (const i64 0))
+      (do
+        (return (make h3_frame (field status (const i64 0)) (field err (const u64 0))
+                  (field ftype (const u64 0)) (field flen (const u64 0))
+                  (field payload_off (const u64 0)) (field payload_len (const u64 0))
+                  (field header_len (const u64 0))))) (do))
+    (if (gt lval (sub limit lpos))
+      (do
+        (return (make h3_frame (field status (const i64 0)) (field err (const u64 0))
+                  (field ftype tval) (field flen lval)
+                  (field payload_off lpos) (field payload_len lval)
+                  (field header_len (sub lpos off))))) (do))
+    (return (make h3_frame (field status (const i64 1)) (field err (const u64 0))
+              (field ftype tval) (field flen lval)
+              (field payload_off lpos) (field payload_len lval)
+              (field header_len (sub lpos off)))))
+
+  (fn settings_validate
+    (doc "Validate a SETTINGS payload; returns 0 or H3_FRAME_ERROR / H3_SETTINGS_ERROR. role selects client-side validation of ENABLE_CONNECT_PROTOCOL.")
+    (params (s string) (off u64) (len u64) (role u64))
+    (ret u64)
+    (effects alloc)
+    (let limit (add off len))
+    (let entries (vec.new_u32 (const u64 16)))
+    (let pos off)
+    (let err (const u64 0))
+    (while (and (eq err (const u64 0)) (lt pos limit))
+      (do
+        (let ir (call varint_get s pos limit))
+        (let ist (get ir status))
+        (let id (get ir value))
+        (let ip (get ir pos))
+        (drop ir)
+        (if (eq ist (const i64 0))
+          (do (set err (call err_h3_frame_error)))
+          (do
+            (if (ge ip limit)
+              (do (set err (call err_h3_frame_error)))
+              (do
+                (let vr (call varint_get s ip limit))
+                (let vst (get vr status))
+                (let val (get vr value))
+                (let vp (get vr pos))
+                (drop vr)
+                (if (eq vst (const i64 0))
+                  (do (set err (call err_h3_frame_error)))
+                  (do
+                    ;; duplicate identifier check (linear scan of prior entries)
+                    (let n (vec.len_u32 entries))
+                    (let j (const u64 0))
+                    (while (lt j n)
+                      (do
+                        (let eid (call varint_read_value s
+                                   (cast wrap u64 (vec.get_u32 entries j (const u32 0)))
+                                   (cast wrap u64 (vec.get_u32 entries (add j (const u64 1)) (const u32 0)))))
+                        (if (eq eid id) (do (set err (call err_h3_settings_error))) (do))
+                        (set j (add j (const u64 2)))))
+                    ;; forbidden HTTP/2 settings and value range checks
+                    (if (or (eq id (const u64 2)) (or (eq id (const u64 3))
+                        (or (eq id (const u64 4)) (eq id (const u64 5)))))
+                      (do (set err (call err_h3_settings_error))) (do))
+                    (if (eq id (call set_enable_connect_protocol))
+                      (do
+                        (if (and (eq role (call role_client)) (gt val (const u64 1)))
+                          (do (set err (call err_h3_settings_error))) (do)))
+                      (do))
+                    (if (eq id (call set_h3_datagram))
+                      (do (if (gt val (const u64 1)) (do (set err (call err_h3_settings_error))) (do)))
+                      (do))
+                    (if (eq err (const u64 0))
+                      (do
+                        (let p1 (vec.push_u32 entries (cast wrap u32 pos)))
+                        (let p2 (vec.push_u32 entries (cast wrap u32 vp)))
+                        (drop p1) (drop p2)
+                        (set pos vp))
+                      (do))))))))))
+    (vec.free_u32 entries)
+    (return err))
+
+  (fn settings_put_entry
+    (params (hb i64) (id u64) (value u64))
+    (ret bool)
+    (effects alloc)
+    (let ok1 (call varint_put hb id))
+    (let ok2 (call varint_put hb value))
+    (return (and ok1 ok2)))
+
+  (fn frame_put_frame
+    (doc "Append a complete frame with a raw payload string slice.")
+    (params (hb i64) (ftype u64) (payload string) (off u64) (len u64))
+    (ret bool)
+    (effects alloc)
+    (let ok1 (call frame_header_put hb ftype len))
+    (let ok2 (bytes.append_range hb payload off (add off len)))
+    (return (and ok1 ok2))))

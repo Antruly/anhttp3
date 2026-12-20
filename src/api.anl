@@ -1,0 +1,78 @@
+(anl 1
+  (module anhttp3.api)
+
+  ;; Convenience facade. The primary zero-copy, handle-based API lives in:
+  ;;   huffman.anl      RFC 7541 Huffman codec
+  ;;   frame.anl        QUIC varints, HTTP/3 frame headers, SETTINGS validation
+  ;;   qpack_common.anl QPACK static/dynamic table helpers and prefixed ints
+  ;;   qpack_dec.anl    QPACK decoder, encoder-stream parser, blocked streams
+  ;;   qpack_enc.anl    QPACK encoder, encoder-stream instructions, acks
+  ;;   stream.anl       HTTP/3 per-stream parsing state and buffers
+  ;;   http.anl         HTTP/3 message header/trailer validation
+  ;;   conn.anl         HTTP/3 connection state machine and event queue
+
+  (import "model.anl" (only conn_config))
+  (import "conn.anl" (only h3_conn_new h3_conn_free h3_conn_stream_count))
+  (import "qpack_dec.anl" (only qpack_dec_new qpack_dec_free))
+  (import "qpack_enc.anl" (only qpack_enc_new qpack_enc_free))
+
+  (fn api_abi_version
+    (doc "ABI/semantic version of the anhttp3 AnLang API.")
+    (params)
+    (ret u64)
+    (effects)
+    (return (const u64 1)))
+
+  (fn h3_conn_open
+    (doc "Create a connection from a conn_config struct.")
+    (params (cfg conn_config))
+    (ret i64)
+    (effects alloc)
+    (let h (call h3_conn_new (get cfg role) (get cfg max_table_capacity)
+              (get cfg max_blocked_streams) (get cfg max_field_section_size)))
+    (drop cfg)
+    (return h))
+
+  (fn h3_conn_close
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (call h3_conn_free h)
+    (return (const unit)))
+
+  (fn h3_conn_size
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (return (call h3_conn_stream_count h)))
+
+  (fn qpack_pair_new
+    (doc "Create a matched QPACK decoder/encoder pair for capacity/blocked limits; result is an opaque vec-free pair packed as two i64 fields in a 2-element vec.")
+    (params (max_capacity u64) (max_blocked u64))
+    (ret i64)
+    (effects alloc)
+    (let v (vec.new_u32 (const u64 4)))
+    (let d (call qpack_dec_new max_capacity max_blocked))
+    (let e (call qpack_enc_new max_capacity max_blocked))
+    (let p1 (vec.push_u32 v (cast wrap u32 (band (cast wrap u64 d) (const u64 4294967295)))))
+    (let p2 (vec.push_u32 v (cast wrap u32 (shr (cast wrap u64 d) (const u64 32)))))
+    (let p3 (vec.push_u32 v (cast wrap u32 (band (cast wrap u64 e) (const u64 4294967295)))))
+    (let p4 (vec.push_u32 v (cast wrap u32 (shr (cast wrap u64 e) (const u64 32)))))
+    (drop p1) (drop p2) (drop p3) (drop p4)
+    (return v))
+
+  (fn qpack_pair_free
+    (params (v i64))
+    (ret unit)
+    (effects alloc)
+    (let dlo (cast wrap u64 (vec.get_u32 v (const u64 0) (const u32 0))))
+    (let dhi (cast wrap u64 (vec.get_u32 v (const u64 1) (const u32 0))))
+    (let elo (cast wrap u64 (vec.get_u32 v (const u64 2) (const u32 0))))
+    (let ehi (cast wrap u64 (vec.get_u32 v (const u64 3) (const u32 0))))
+    (let d (cast wrap i64 (bor dlo (shl dhi (const u64 32)))))
+    (let e (cast wrap i64 (bor elo (shl ehi (const u64 32)))))
+    (call qpack_dec_free d)
+    (call qpack_enc_free e)
+    (vec.free_u32 v)
+    (return (const unit)))
+)

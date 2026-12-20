@@ -1,0 +1,554 @@
+(anl 1
+  (module anhttp3.main)
+
+  (import "io.anl" (only stdin_read_all))
+  (import "string.anl"
+    (only split_whitespace_count split_whitespace_part split_count split_part parse_u64))
+  (import "model.anl"
+    (only qpack_result encode_result h3_recv_result h3_frame buf_result
+          qp_ok qp_blocked qp_err rx_ok
+          ev_headers ev_data ev_settings ev_goaway ev_max_push_id ev_cancel_push
+          ev_push_promise ev_end_stream
+          hf_trailers hf_fin hf_informational
+          role_client role_server))
+  (import "util.anl" (only hex_decode hex_encode))
+  (import "huffman.anl" (only huffman_encode huffman_decode))
+  (import "frame.anl" (only frame_parse settings_validate varint_get))
+  (import "qpack_dec.anl"
+    (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
+          qpack_dec_decode_section qpack_dec_resume qpack_dec_blocked
+          qpack_dec_decoder_stream qpack_dec_cancel_stream qpack_dec_insert_count))
+  (import "qpack_enc.anl"
+    (only qpack_enc_new qpack_enc_free qpack_enc_encode
+          qpack_enc_encoder_stream qpack_enc_recv_decoder_stream
+          qpack_enc_set_huffman qpack_enc_set_base qpack_enc_set_auto_insert
+          qpack_enc_insert_literal qpack_enc_insert_name_ref_static
+          qpack_enc_insert_name_ref_dynamic qpack_enc_duplicate
+          qpack_enc_known_received qpack_enc_insert_count))
+
+
+  ;; ------------------------------------------------------------------
+  ;; Object table: 64 slots x 4 u32 [type, handle lo, handle hi, 0]
+  ;; ------------------------------------------------------------------
+
+  (fn obj_base (params (id u64)) (ret u64) (effects) (return (shl id (const u64 2))))
+
+  (fn obj_set (params (objs i64) (id u64) (ty u64) (h i64)) (ret unit) (effects alloc)
+    (let b (call obj_base id))
+    (let lo (call bitand_u64_lo h))
+    (let hi (call bitand_u64_hi h))
+    (let a (vec.set_u32 objs b (cast wrap u32 ty)))
+    (let c (vec.set_u32 objs (add b (const u64 1)) (cast wrap u32 lo)))
+    (let d (vec.set_u32 objs (add b (const u64 2)) (cast wrap u32 hi)))
+    (let e (vec.set_u32 objs (add b (const u64 3)) (const u32 0)))
+    (drop a) (drop c) (drop d) (drop e)
+    (call obj_mark objs id h)
+    (return (const unit)))
+
+  (fn obj_mark (params (objs i64) (id u64) (h i64)) (ret unit) (effects alloc)
+    (return (const unit)))
+
+  (fn bitand_u64_lo (params (h i64)) (ret u64) (effects)
+    (return (band (cast wrap u64 h) (const u64 4294967295))))
+  (fn bitand_u64_hi (params (h i64)) (ret u64) (effects)
+    (return (shr (cast wrap u64 h) (const u64 32))))
+
+  (fn obj_get (params (objs i64) (id u64) (ty u64)) (ret i64) (effects alloc)
+    (if (ge id (const u64 64)) (do (return (const i64 0))) (do))
+    (let b (call obj_base id))
+    (let t (cast wrap u64 (vec.get_u32 objs b (const u32 0))))
+    (if (ne t ty) (do (return (const i64 0))) (do))
+    (let lo (cast wrap u64 (vec.get_u32 objs (add b (const u64 1)) (const u32 0))))
+    (let hi (cast wrap u64 (vec.get_u32 objs (add b (const u64 2)) (const u32 0))))
+    (return (cast wrap i64 (bor lo (shl hi (const u64 32))))))
+
+  (fn obj_free (params (objs i64) (id u64)) (ret unit) (effects alloc)
+    (if (ge id (const u64 64)) (do (return (const unit))) (do))
+    (let b (call obj_base id))
+    (let a (vec.set_u32 objs b (const u32 0)))
+    (drop a)
+    (return (const unit)))
+
+  (fn tok (params (line string) (i u64)) (ret string) (effects alloc)
+    (return (call split_whitespace_part line i)))
+
+  (fn hex_tok (params (line string) (i u64)) (ret string) (effects alloc)
+    (let s (call tok line i))
+    (if (str.eq s "-") (do (return "")) (do))
+    (return (call hex_decode s)))
+
+  (fn u_tok (params (line string) (i u64)) (ret u64) (effects alloc)
+    (return (call parse_u64 (call tok line i))))
+
+  ;; ------------------------------------------------------------------
+  ;; QPACK result output
+  ;; ------------------------------------------------------------------
+
+  (fn print_qpack_result
+    (params (r qpack_result) (spans i64))
+    (ret unit)
+    (effects io alloc)
+    (let st (get r status))
+    (let er (get r err))
+    (let body (get r body))
+    (let hc (get r hdr_count))
+    (let ric (get r ric))
+    (if (eq st (call qp_ok))
+      (do
+        (print "OK ") (print ric) (print " ") (print hc)
+        (let i (const u64 0))
+        (while (lt i hc)
+          (do
+            (let off (shl i (const u64 2)))
+            (let no (cast wrap u64 (vec.get_u32 spans off (const u32 0))))
+            (let nl (cast wrap u64 (vec.get_u32 spans (add off (const u64 1)) (const u32 0))))
+            (let vo (cast wrap u64 (vec.get_u32 spans (add off (const u64 2)) (const u32 0))))
+            (let vl (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
+            (let nh (call hex_encode (str.slice body no nl)))
+            (let vh (call hex_encode (str.slice body vo vl)))
+            (print " ")
+            (if (str.eq nh "") (do (print "-")) (do (print nh)))
+            (print ":")
+            (if (str.eq vh "") (do (print "-")) (do (print vh)))
+            (set i (add i (const u64 1)))))
+        (println ""))
+      (do
+        (if (eq st (call qp_blocked))
+          (do (print "BLOCK ") (println ric))
+          (do (print "ERR ") (println er)))))
+    (drop r)
+    (return (const unit)))
+
+  (fn cmd_qdec_enc
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+    (let id (call u_tok line (const u64 1)))
+    (let sid (call u_tok line (const u64 2)))
+    (let blk (call hex_tok line (const u64 3)))
+    (let d (call obj_get objs id (const u64 1)))
+    (if (eq d (const i64 0)) (do (println "ERR NOOBJ") (return (const unit))) (do))
+    (let spans (vec.new_u32 (const u64 128)))
+    (let r (call qpack_dec_decode_section d sid blk spans))
+    (call print_qpack_result r spans)
+    (vec.free_u32 spans)
+    (return (const unit)))
+
+  (fn cmd_qdec_resume
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+    (let id (call u_tok line (const u64 1)))
+    (let sid (call u_tok line (const u64 2)))
+    (let d (call obj_get objs id (const u64 1)))
+    (if (eq d (const i64 0)) (do (println "ERR NOOBJ") (return (const unit))) (do))
+    (let spans (vec.new_u32 (const u64 128)))
+    (let r (call qpack_dec_resume d sid spans))
+    (call print_qpack_result r spans)
+    (vec.free_u32 spans)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; Connection event drain
+  ;; ------------------------------------------------------------------
+
+  ;; ------------------------------------------------------------------
+  ;; Command dispatcher
+  ;; ------------------------------------------------------------------
+
+  (fn h_qdec_new
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let cap (call u_tok line (const u64 2)))
+        (let blk (call u_tok line (const u64 3)))
+        (let h (call qpack_dec_new cap blk))
+        (call obj_set objs id (const u64 1) h)
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qdec_free
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let h (call obj_get objs id (const u64 1)))
+        (if (ne h (const i64 0)) (do (call qpack_dec_free h) (call obj_free objs id)) (do))
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qdec_enc
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+ (call cmd_qdec_enc objs line) (return (const unit)))
+
+  (fn h_qdec_resume
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+ (call cmd_qdec_resume objs line) (return (const unit)))
+
+  (fn h_qdec_es
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let es (call hex_tok line (const u64 2)))
+        (let d (call obj_get objs id (const u64 1)))
+        (let er (call qpack_dec_recv_encoder_stream d es (const u64 0) (str.len es)))
+        (if (eq er (const u64 0))
+          (do (print "OK ") (println (call qpack_dec_insert_count d)))
+          (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn h_qdec_blocked
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let sid (call u_tok line (const u64 2)))
+        (let d (call obj_get objs id (const u64 1)))
+        (if (call qpack_dec_blocked d sid) (do (println "1")) (do (println "0")))
+        (return (const unit)))
+
+  (fn h_qdec_cancel
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let sid (call u_tok line (const u64 2)))
+        (let d (call obj_get objs id (const u64 1)))
+        (call qpack_dec_cancel_stream d sid)
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qdec_ds
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let d (call obj_get objs id (const u64 1)))
+        (let s (call qpack_dec_decoder_stream d))
+        (print "OK ") (println (call hex_encode s))
+        (return (const unit)))
+
+  (fn h_qenc_new
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let cap (call u_tok line (const u64 2)))
+        (let blk (call u_tok line (const u64 3)))
+        (let h (call qpack_enc_new cap blk))
+        (call obj_set objs id (const u64 2) h)
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qenc_free
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let h (call obj_get objs id (const u64 2)))
+        (if (ne h (const i64 0)) (do (call qpack_enc_free h) (call obj_free objs id)) (do))
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qenc_huff
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let on (call u_tok line (const u64 2)))
+        (call qpack_enc_set_huffman (call obj_get objs id (const u64 2)) (ne on (const u64 0)))
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qenc_auto
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let on (call u_tok line (const u64 2)))
+        (call qpack_enc_set_auto_insert (call obj_get objs id (const u64 2)) (ne on (const u64 0)))
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qenc_base
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let bs (call parse_u64 (call tok line (const u64 2))))
+        (call qpack_enc_set_base (call obj_get objs id (const u64 2)) bs)
+        (println "OK")
+        (return (const unit)))
+
+  (fn h_qenc_stream
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let s (call qpack_enc_encoder_stream e))
+        (print "OK ") (println (call hex_encode s))
+        (return (const unit)))
+
+  (fn h_qenc_dec
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let es (call hex_tok line (const u64 2)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let er (call qpack_enc_recv_decoder_stream e es (const u64 0) (str.len es)))
+        (if (eq er (const u64 0)) (do (println "OK")) (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn h_qenc_krc
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let e (call obj_get objs id (const u64 2)))
+        (print "OK ") (println (call qpack_enc_known_received e))
+        (return (const unit)))
+
+  (fn h_qenc_ins_lit
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let nm (call hex_tok line (const u64 2)))
+        (let vl (call hex_tok line (const u64 3)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let er (call qpack_enc_insert_literal e nm vl))
+        (if (eq er (const u64 0)) (do (println "OK")) (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn h_qenc_ins_static
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let idx (call u_tok line (const u64 2)))
+        (let vl (call hex_tok line (const u64 3)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let er (call qpack_enc_insert_name_ref_static e idx vl))
+        (if (eq er (const u64 0)) (do (println "OK")) (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn h_qenc_ins_dyn
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let rel (call u_tok line (const u64 2)))
+        (let vl (call hex_tok line (const u64 3)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let er (call qpack_enc_insert_name_ref_dynamic e rel vl))
+        (if (eq er (const u64 0)) (do (println "OK")) (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn h_qenc_dup
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let rel (call u_tok line (const u64 2)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let er (call qpack_enc_duplicate e rel))
+        (if (eq er (const u64 0)) (do (println "OK")) (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn h_qenc_enc
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let id (call u_tok line (const u64 1)))
+        (let sid (call u_tok line (const u64 2)))
+        (let nh (call u_tok line (const u64 3)))
+        (let e (call obj_get objs id (const u64 2)))
+        (let spans (vec.new_u32 (add (shl nh (const u64 2)) (const u64 16))))
+        (let hb (bytes.new (const u64 256)))
+        (let i (const u64 0))
+        (while (lt i nh)
+          (do
+            (let nm (call hex_tok line (add (const u64 4) (shl i (const u64 1)))))
+            (let vl (call hex_tok line (add (const u64 5) (shl i (const u64 1)))))
+            (let no (bytes.len hb))
+            (let nl (str.len nm))
+            (let a (bytes.append_str hb nm))
+            (let vo (bytes.len hb))
+            (let vll (str.len vl))
+            (let b (bytes.append_str hb vl))
+            (let p1 (vec.push_u32 spans (cast wrap u32 no)))
+            (let p2 (vec.push_u32 spans (cast wrap u32 nl)))
+            (let p3 (vec.push_u32 spans (cast wrap u32 vo)))
+            (let p4 (vec.push_u32 spans (cast wrap u32 vll)))
+            (drop a) (drop b) (drop p1) (drop p2) (drop p3) (drop p4)
+            (set i (add i (const u64 1)))))
+        (let body (bytes.take_string hb))
+        (bytes.free hb)
+        (let r (call qpack_enc_encode e sid body spans))
+        (let ok (get r ok))
+        (let er (get r err))
+        (let data (get r data))
+        (drop r)
+        (if ok (do (print "OK ") (println (call hex_encode data))) (do (print "ERR ") (println er)))
+        (vec.free_u32 spans)
+        (return (const unit)))
+
+  (fn h_huff_enc
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let x (call hex_tok line (const u64 1)))
+        (let y (call huffman_encode x (const u64 0) (str.len x)))
+        (print "OK ") (println (call hex_encode y))
+        (return (const unit)))
+
+  (fn h_huff_dec
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let x (call hex_tok line (const u64 1)))
+        (let r (call huffman_decode x (const u64 0) (str.len x)))
+        (let ok (get r ok))
+        (let data (get r data))
+        (drop r)
+        (if ok (do (print "OK ") (println (call hex_encode data))) (do (println "ERR")))
+        (return (const unit)))
+
+  (fn h_frame
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let x (call hex_tok line (const u64 1)))
+        (let f (call frame_parse x (const u64 0) (str.len x)))
+        (print "FRAME ")
+        (print (get f status)) (print " ")
+        (print (get f ftype)) (print " ")
+        (print (get f flen)) (print " ")
+        (print (get f payload_off)) (print " ")
+        (print (get f payload_len)) (print " ")
+        (println (get f header_len))
+        (drop f)
+        (return (const unit)))
+
+  (fn h_settings
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+
+        (let x (call hex_tok line (const u64 1)))
+        (let er (call settings_validate x (const u64 0) (str.len x) (const u64 0)))
+        (if (eq er (const u64 0)) (do (println "OK")) (do (print "ERR ") (println er)))
+        (return (const unit)))
+
+  (fn run_line
+    (params (objs i64) (line string))
+    (ret unit)
+    (effects io alloc)
+    (let nt (call split_whitespace_count line))
+    (if (eq nt (const u64 0)) (do (return (const unit))) (do))
+    (let cmd (call tok line (const u64 0)))
+    (if (str.eq cmd "qdec_new")
+      (do (call h_qdec_new objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_free")
+      (do (call h_qdec_free objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_enc")
+      (do (call h_qdec_enc objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_resume")
+      (do (call h_qdec_resume objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_es")
+      (do (call h_qdec_es objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_blocked")
+      (do (call h_qdec_blocked objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_cancel")
+      (do (call h_qdec_cancel objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qdec_ds")
+      (do (call h_qdec_ds objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_new")
+      (do (call h_qenc_new objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_free")
+      (do (call h_qenc_free objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_huff")
+      (do (call h_qenc_huff objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_auto")
+      (do (call h_qenc_auto objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_base")
+      (do (call h_qenc_base objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_stream")
+      (do (call h_qenc_stream objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_dec")
+      (do (call h_qenc_dec objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_krc")
+      (do (call h_qenc_krc objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_ins_lit")
+      (do (call h_qenc_ins_lit objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_ins_static")
+      (do (call h_qenc_ins_static objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_ins_dyn")
+      (do (call h_qenc_ins_dyn objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_dup")
+      (do (call h_qenc_dup objs line) (return (const unit))) (do))
+    (if (str.eq cmd "qenc_enc")
+      (do (call h_qenc_enc objs line) (return (const unit))) (do))
+    (if (str.eq cmd "huff_enc")
+      (do (call h_huff_enc objs line) (return (const unit))) (do))
+    (if (str.eq cmd "huff_dec")
+      (do (call h_huff_dec objs line) (return (const unit))) (do))
+    (if (str.eq cmd "frame")
+      (do (call h_frame objs line) (return (const unit))) (do))
+    (if (str.eq cmd "settings")
+      (do (call h_settings objs line) (return (const unit))) (do))
+    (println "UNKNOWN")
+    (return (const unit)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc abort)
+    (let objs (vec.new_u32 (const u64 256)))
+    (let oi (const u64 0))
+    (while (lt oi (const u64 256))
+      (do
+        (let ok (vec.push_u32 objs (const u32 0)))
+        (drop ok)
+        (set oi (add oi (const u64 1)))))
+    (let data (call stdin_read_all))
+    (let nlines (call split_count data "\n"))
+    (let li (const u64 0))
+    (while (lt li nlines)
+      (do
+        (let line (call split_part data "\n" li))
+        (call run_line objs line)
+        (set li (add li (const u64 1)))))
+    (vec.free_u32 objs)
+    (return (const u32 0)))
+)

@@ -1,0 +1,735 @@
+(anl 1
+  (module anhttp3.qpack_enc)
+
+  (import "model.anl"
+    (only encode_result u64_result buf_result
+          err_qpack_decoder_stream err_qpack_encoder_stream
+          handle_to_lo handle_to_hi handle_from
+          st_get st_set st_get64 st_set64 st_get_handle st_set_handle
+          vec_ensure udiv put_prefixed_int))
+  (import "huffman.anl"
+    (only huffman_encoded_len huffman_encode))
+  (import "qpack_common.anl"
+    (only dt_init dt_count dt_bytes dt_insert_count dt_capacity dt_hard_max
+          dt_entry_name dt_entry_value dt_evict_one dt_evict_to_fit
+          dt_add_entry dt_get_name_rel dt_get_value_rel dt_lookup_exact dt_lookup_name
+          dt_free dt_max_abs static_count static_name static_lookup_exact static_lookup_name
+          static_value qpack_read_int qv_put_byte qv_put_int qv_put_string qv_take_string))
+
+  ;; ------------------------------------------------------------------
+  ;; Encoder state layout (u32 vector handle)
+  ;;
+  ;;   0..1 hard_max_capacity     2..3 current capacity
+  ;;   4..5 insert_count          6..7 table_bytes
+  ;;   8 entry_count              9 head
+  ;;  10..11 known_received_count
+  ;;  12 max_blocked_streams      13 huffman flag (default 1)
+  ;;  14 bad                      15 residual flag
+  ;;  16..17 forced_base (U64_MAX = automatic)
+  ;;  18..19 residual_pin_handle
+  ;;  20..21 pending_sections_handle
+  ;;  22..23 out_vec_handle (encoder stream byte queue)
+  ;;  24..25 bad_error_code
+  ;;  26 auto_insert flag
+  ;;  64..  dynamic table entries
+  ;; ------------------------------------------------------------------
+
+  (fn enc_mark_bad
+    (params (h i64) (code u64))
+    (ret unit)
+    (effects alloc)
+    (call st_set h (const u64 14) (const u64 1))
+    (call st_set64 h (const u64 24) code)
+    (return (const unit)))
+
+  (fn enc_bad_code
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (return (call st_get64 h (const u64 24))))
+
+  (fn qpack_enc_new
+    (doc "Create a QPACK encoder. max_capacity is the peer's QPACK_MAX_TABLE_CAPACITY; the initial dynamic table capacity is set to it and a capacity instruction is queued.")
+    (params (max_capacity u64) (max_blocked u64))
+    (ret i64)
+    (effects alloc)
+    (let h (vec.new_u32 (const u64 256)))
+    (call dt_init h max_capacity)
+    (call st_set64 h (const u64 2) max_capacity)
+    (call st_set64 h (const u64 10) (const u64 0))
+    (call st_set h (const u64 12) max_blocked)
+    (call st_set h (const u64 13) (const u64 1))
+    (call st_set h (const u64 14) (const u64 0))
+    (call st_set h (const u64 15) (const u64 0))
+    (call st_set64 h (const u64 16) (const u64 18446744073709551615))
+    (call st_set64 h (const u64 18) (const u64 0))
+    (let pv (vec.new_u32 (const u64 64)))
+    (call st_set_handle h (const u64 20) pv)
+    (let ov (vec.new_u32 (const u64 64)))
+    (call st_set_handle h (const u64 22) ov)
+    (call st_set64 h (const u64 24) (const u64 0))
+    (call st_set h (const u64 26) (const u64 0))
+    (if (gt max_capacity (const u64 0))
+      (do
+        (let ok (call qv_put_int ov (const u64 32) max_capacity (const u64 5)))
+        (drop ok))
+      (do))
+    (return h))
+
+  (fn qpack_enc_set_huffman
+    (doc "Enable or disable Huffman coding of field strings (enabled by default).")
+    (params (h i64) (on bool))
+    (ret unit)
+    (effects alloc)
+    (call st_set h (const u64 13) (select on (const u64 1) (const u64 0)))
+    (return (const unit)))
+
+  (fn qpack_enc_set_auto_insert
+    (doc "Enable or disable automatic insertion of non-static fields (disabled by default).")
+    (params (h i64) (on bool))
+    (ret unit)
+    (effects alloc)
+    (call st_set h (const u64 26) (select on (const u64 1) (const u64 0)))
+    (return (const unit)))
+
+  (fn qpack_enc_set_base
+    (doc "Force Base for subsequent field sections; U64_MAX restores automatic base.")
+    (params (h i64) (base u64))
+    (ret unit)
+    (effects alloc)
+    (call st_set64 h (const u64 16) base)
+    (return (const unit)))
+
+  (fn qpack_enc_free
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (const unit))) (do))
+    (if (ne (call st_get h (const u64 15)) (const u64 0))
+      (do
+        (let rh (call st_get_handle h (const u64 18)))
+        (str.unpin rh)
+        (call st_set h (const u64 15) (const u64 0)))
+      (do))
+    (let pv (call st_get_handle h (const u64 20)))
+    (vec.free_u32 pv)
+    (let ov (call st_get_handle h (const u64 22)))
+    (vec.free_u32 ov)
+    (call dt_free h)
+    (vec.free_u32 h)
+    (return (const unit)))
+
+  (fn qpack_enc_insert_count (params (h i64)) (ret u64) (effects alloc)
+    (return (call dt_insert_count h)))
+
+  (fn qpack_enc_known_received (params (h i64)) (ret u64) (effects alloc)
+    (return (call st_get64 h (const u64 10))))
+
+  (fn qpack_enc_blocked_streams
+    (doc "Number of streams with outstanding dynamic-table references.")
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (let pv (call st_get_handle h (const u64 20)))
+    (return (shr (vec.len_u32 pv) (const u64 3))))
+
+  (fn qpack_enc_encoder_stream
+    (doc "Drain pending encoder stream bytes (capacity updates, inserts, duplicates).")
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (let ov (call st_get_handle h (const u64 22)))
+    (return (call qv_take_string ov)))
+
+  ;; ------------------------------------------------------------------
+  ;; String encoding helpers
+  ;; ------------------------------------------------------------------
+
+  (fn enc_b_put_str
+    (params (hb i64) (s string) (allow_huff bool))
+    (ret bool)
+    (effects alloc)
+    (let n (str.len s))
+    (let hl (call huffman_encoded_len s (const u64 0) n))
+    (if (and allow_huff (lt hl n))
+      (do
+        (let enc (call huffman_encode s (const u64 0) n))
+        (let hok1 (call put_prefixed_int hb (const u32 128) hl (const u64 7)))
+        (let hok2 (bytes.append_str hb enc))
+        (return (and hok1 hok2)))
+      (do
+        (let rok1 (call put_prefixed_int hb (const u32 0) n (const u64 7)))
+        (let rok2 (bytes.append_str hb s))
+        (return (and rok1 rok2)))))
+
+  (fn enc_qv_put_str
+    (params (vh i64) (s string) (allow_huff bool))
+    (ret bool)
+    (effects alloc)
+    (let n (str.len s))
+    (let hl (call huffman_encoded_len s (const u64 0) n))
+    (if (and allow_huff (lt hl n))
+      (do
+        (let enc (call huffman_encode s (const u64 0) n))
+        (let hok1 (call qv_put_int vh (const u64 128) hl (const u64 7)))
+        (let hok2 (call qv_put_string vh enc))
+        (return (and hok1 hok2)))
+      (do
+        (let rok1 (call qv_put_int vh (const u64 0) n (const u64 7)))
+        (let rok2 (call qv_put_string vh s))
+        (return (and rok1 rok2)))))
+
+  (fn enc_qv_put_name_literal
+    (params (vh i64) (name string) (allow_huff bool))
+    (ret bool)
+    (effects alloc)
+    (let n (str.len name))
+    (let hl (call huffman_encoded_len name (const u64 0) n))
+    (if (and allow_huff (lt hl n))
+      (do
+        (let enc (call huffman_encode name (const u64 0) n))
+        (let hok1 (call qv_put_int vh (const u64 96) hl (const u64 5)))
+        (let hok2 (call qv_put_string vh enc))
+        (return (and hok1 hok2)))
+      (do
+        (let rok1 (call qv_put_int vh (const u64 64) n (const u64 5)))
+        (let rok2 (call qv_put_string vh name))
+        (return (and rok1 rok2)))))
+
+  (fn enc_qv_put_name_literal_blk
+    (params (hb i64) (name string) (allow_huff bool))
+    (ret bool)
+    (effects alloc)
+    (let n (str.len name))
+    (let hl (call huffman_encoded_len name (const u64 0) n))
+    (if (and allow_huff (lt hl n))
+      (do
+        (let enc (call huffman_encode name (const u64 0) n))
+        (let hok1 (call put_prefixed_int hb (const u32 40) hl (const u64 3)))
+        (let hok2 (bytes.append_str hb enc))
+        (return (and hok1 hok2)))
+      (do
+        (let rok1 (call put_prefixed_int hb (const u32 32) n (const u64 3)))
+        (let rok2 (bytes.append_str hb name))
+        (return (and rok1 rok2)))))
+
+  ;; ------------------------------------------------------------------
+  ;; Encoder stream insertion primitives (also used by tests to reproduce
+  ;; RFC 9204 Appendix B exchanges)
+  ;; ------------------------------------------------------------------
+
+  (fn enc_do_insert
+    (params (h i64) (name string) (value string))
+    (ret bool)
+    (effects alloc)
+    (let need (add (add (str.len name) (str.len value)) (const u64 32)))
+    (let krc (call st_get64 h (const u64 10)))
+    (if (not (call dt_evict_to_fit h need krc))
+      (do (return (const bool false))) (do))
+    (return (call dt_add_entry h name value)))
+
+  (fn qpack_enc_set_capacity
+    (doc "Queue a Set Dynamic Table Capacity instruction and change the encoder capacity.")
+    (params (h i64) (cap u64))
+    (ret u64)
+    (effects alloc)
+    (if (gt cap (call dt_hard_max h)) (do (return (const u64 1))) (do))
+    (call st_set64 h (const u64 2) cap)
+    (let krc (call st_get64 h (const u64 10)))
+    (let go (const bool true))
+    (while go
+      (do
+        (let bytes (call dt_bytes h))
+        (if (le bytes cap)
+          (do (set go (const bool false)))
+          (do
+            (let wok (call dt_evict_one h krc))
+            (if (not wok) (do (return (const u64 1))) (do))))))
+    (let ov (call st_get_handle h (const u64 22)))
+    (let qok (call qv_put_int ov (const u64 32) cap (const u64 5)))
+    (if qok (do (return (const u64 0))) (do (return (const u64 1)))))
+
+  (fn qpack_enc_insert_literal
+    (doc "Queue Insert With Literal Name and apply the insertion to the encoder dynamic table.")
+    (params (h i64) (name string) (value string))
+    (ret u64)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do (return (call err_qpack_decoder_stream))) (do))
+    (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
+    (let ov (call st_get_handle h (const u64 22)))
+    (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
+    (let ok1 (call enc_qv_put_name_literal ov name huff))
+    (let ok2 (call enc_qv_put_str ov value huff))
+    (if (and ok1 ok2) (do (return (const u64 0))) (do (return (const u64 1)))))
+
+  (fn qpack_enc_insert_name_ref_static
+    (doc "Queue Insert With Name Reference (static) and apply the insertion.")
+    (params (h i64) (idx u64) (value string))
+    (ret u64)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do (return (call err_qpack_decoder_stream))) (do))
+    (if (ge idx (call static_count)) (do (return (const u64 1))) (do))
+    (let name (call static_name idx))
+    (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
+    (let ov (call st_get_handle h (const u64 22)))
+    (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
+    (let ok1 (call qv_put_int ov (const u64 192) idx (const u64 6)))
+    (let ok2 (call enc_qv_put_str ov value huff))
+    (if (and ok1 ok2) (do (return (const u64 0))) (do (return (const u64 1)))))
+
+  (fn qpack_enc_insert_name_ref_dynamic
+    (doc "Queue Insert With Name Reference (dynamic) and apply the insertion.")
+    (params (h i64) (rel u64) (value string))
+    (ret u64)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do (return (call err_qpack_decoder_stream))) (do))
+    (let cnt (call dt_count h))
+    (if (ge rel cnt) (do (return (const u64 1))) (do))
+    (let name (call dt_get_name_rel h rel))
+    (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
+    (let ov (call st_get_handle h (const u64 22)))
+    (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
+    (let ok1 (call qv_put_int ov (const u64 128) rel (const u64 6)))
+    (let ok2 (call enc_qv_put_str ov value huff))
+    (if (and ok1 ok2) (do (return (const u64 0))) (do (return (const u64 1)))))
+
+  (fn qpack_enc_duplicate
+    (doc "Queue Duplicate and copy the referenced dynamic table entry.")
+    (params (h i64) (rel u64))
+    (ret u64)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do (return (call err_qpack_decoder_stream))) (do))
+    (let cnt (call dt_count h))
+    (if (ge rel cnt) (do (return (const u64 1))) (do))
+    (let name (call dt_get_name_rel h rel))
+    (let value (call dt_get_value_rel h rel))
+    (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
+    (let ov (call st_get_handle h (const u64 22)))
+    (let ok (call qv_put_int ov (const u64 0) rel (const u64 5)))
+    (if ok (do (return (const u64 0))) (do (return (const u64 1)))))
+
+  (fn qpack_enc_get_value_rel
+    (inline)
+    (params (h i64) (rel u64))
+    (ret string)
+    (effects alloc)
+    (let cnt (call dt_count h))
+    (if (ge rel cnt) (do (return "")) (do))
+    (let li (sub (sub cnt rel) (const u64 1)))
+    (return (call dt_entry_value h li)))
+
+  ;; ------------------------------------------------------------------
+  ;; Field section encoding
+  ;; ------------------------------------------------------------------
+
+  (fn enc_add_dyn_indexed
+    (params (hb i64) (abs u64) (base u64))
+    (ret bool)
+    (effects alloc)
+    (if (lt abs base)
+      (do
+        (let rel (sub (sub base abs) (const u64 1)))
+        (return (call put_prefixed_int hb (const u32 128) rel (const u64 6))))
+      (do
+        (let idx (sub abs base))
+        (return (call put_prefixed_int hb (const u32 16) idx (const u64 4))))))
+
+  (fn enc_add_literal_name_dyn
+    (params (hb i64) (abs u64) (base u64) (value string) (huff bool))
+    (ret bool)
+    (effects alloc)
+    (if (lt abs base)
+      (do
+        (let rel (sub (sub base abs) (const u64 1)))
+        (let r_ok1 (call put_prefixed_int hb (const u32 64) rel (const u64 4)))
+        (let r_ok2 (call enc_b_put_str hb value huff))
+        (return (and r_ok1 r_ok2)))
+      (do
+        (let idx (sub abs base))
+        (let p_ok1 (call put_prefixed_int hb (const u32 0) idx (const u64 3)))
+        (let p_ok2 (call enc_b_put_str hb value huff))
+        (return (and p_ok1 p_ok2)))))
+
+  (fn enc_add_literal_name_static
+    (params (hb i64) (idx u64) (value string) (huff bool))
+    (ret bool)
+    (effects alloc)
+    (let ok1 (call put_prefixed_int hb (const u32 80) idx (const u64 4)))
+    (let ok2 (call enc_b_put_str hb value huff))
+    (return (and ok1 ok2)))
+
+  (fn enc_add_literal_literal
+    (params (hb i64) (name string) (value string) (huff bool))
+    (ret bool)
+    (effects alloc)
+    (let ok1 (call enc_qv_put_name_literal_blk hb name huff))
+    (let ok2 (call enc_b_put_str hb value huff))
+    (return (and ok1 ok2)))
+
+  (fn enc_encode_field
+    (doc "Encode one field into hb, inserting when auto_insert is on. Returns updated required insert count or U64_MAX on error.")
+    (params (h i64) (hb i64) (stream_id u64) (name string) (value string) (base u64) (ric_in u64))
+    (ret u64)
+    (effects alloc)
+    (let ric ric_in)
+    (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
+    (let sidx (call static_lookup_exact name value))
+    (if (ne sidx (const u64 18446744073709551615))
+      (do
+        (let s_ok (call put_prefixed_int hb (const u32 192) sidx (const u64 6)))
+        (if s_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
+      (do))
+    (let drel (call dt_lookup_exact h name value))
+    (if (ne drel (const u64 18446744073709551615))
+      (do
+        (let d_ic (call dt_insert_count h))
+        (let d_abs (sub (sub d_ic drel) (const u64 1)))
+        (let d_ok (call enc_add_dyn_indexed hb d_abs base))
+        (if d_ok
+          (do
+            (let d_nric (add d_abs (const u64 1)))
+            (return (select (gt d_nric ric) d_nric ric)))
+          (do (return (const u64 18446744073709551615)))))
+      (do))
+    (if (eq (call st_get h (const u64 26)) (const u64 1))
+      (do
+        (let maxb (call st_get h (const u64 12)))
+        (let need (add (add (str.len name) (str.len value)) (const u64 32)))
+        (let cap (call dt_capacity h))
+        (if (and (gt maxb (const u64 0))
+                 (and (le need cap)
+                      (not (str.eq name "authorization"))))
+          (do
+            (let nm (call static_lookup_name name))
+            (let added (const u64 1))
+            (if (ne nm (const u64 18446744073709551615))
+              (do (set added (call qpack_enc_insert_name_ref_static h nm value)))
+              (do
+                (let dn (call dt_lookup_name h name))
+                (if (ne dn (const u64 18446744073709551615))
+                  (do (set added (call qpack_enc_insert_name_ref_dynamic h dn value)))
+                  (do (set added (call qpack_enc_insert_literal h name value))))))
+            (if (eq added (const u64 0))
+              (do
+                (let a_ic (call dt_insert_count h))
+                (let a_abs (sub a_ic (const u64 1)))
+                (let a_ok (call enc_add_dyn_indexed hb a_abs base))
+                (if a_ok
+                  (do
+                    (let a_nric (add a_abs (const u64 1)))
+                    (return (select (gt a_nric ric) a_nric ric)))
+                  (do (return (const u64 18446744073709551615)))))
+              (do)))
+          (do)))
+      (do))
+    (let sname (call static_lookup_name name))
+    (if (ne sname (const u64 18446744073709551615))
+      (do
+        (let st_ok (call enc_add_literal_name_static hb sname value huff))
+        (if st_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
+      (do))
+    (let dname (call dt_lookup_name h name))
+    (if (ne dname (const u64 18446744073709551615))
+      (do
+        (let dn_ic (call dt_insert_count h))
+        (let dn_abs (sub (sub dn_ic dname) (const u64 1)))
+        (let dn_ok (call enc_add_literal_name_dyn hb dn_abs base value huff))
+        (if dn_ok
+          (do
+            (let dn_nric (add dn_abs (const u64 1)))
+            (return (select (gt dn_nric ric) dn_nric ric)))
+          (do (return (const u64 18446744073709551615)))))
+      (do))
+    (let lit_ok (call enc_add_literal_literal hb name value huff))
+    (if lit_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
+
+  (fn qpack_enc_encode
+    (doc "Encode a header list (body + 4-u32 spans) for stream_id. Returns the field section block.")
+    (params (h i64) (stream_id u64) (body string) (spans i64))
+    (ret encode_result)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do
+        (return (make encode_result (field ok (const bool false))
+                  (field err (call err_qpack_decoder_stream)) (field data "")))) (do))
+    (let n (vec.len_u32 spans))
+    (let hcount (shr n (const u64 2)))
+    (let lines (bytes.new (const u64 256)))
+    (let base (const u64 0))
+    (let fbase (call st_get64 h (const u64 16)))
+    (if (eq fbase (const u64 18446744073709551615))
+      (do (set base (call dt_insert_count h)))
+      (do (set base fbase)))
+    (let ric (const u64 0))
+    (let i (const u64 0))
+    (let bad (const bool false))
+    (while (and (not bad) (lt i hcount))
+      (do
+        (let off (shl i (const u64 2)))
+        (let noff (cast wrap u64 (vec.get_u32 spans off (const u32 0))))
+        (let nlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 1)) (const u32 0))))
+        (let voff (cast wrap u64 (vec.get_u32 spans (add off (const u64 2)) (const u32 0))))
+        (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
+        (let name (str.slice body noff nlen))
+        (let value (str.slice body voff vlen))
+        (let nr (call enc_encode_field h lines stream_id name value base ric))
+        (if (eq nr (const u64 18446744073709551615))
+          (do (set bad (const bool true)))
+          (do (set ric nr)))
+        (set i (add i (const u64 1)))))
+    (if bad
+      (do
+        (bytes.free lines)
+        (return (make encode_result (field ok (const bool false))
+                  (field err (const u64 1)) (field data "")))) (do))
+    (let hb (bytes.new (add (bytes.len lines) (const u64 32))))
+    (let ok (const bool true))
+    (if (eq ric (const u64 0))
+      (do
+        (set ok (call put_prefixed_int hb (const u32 0) (const u64 0) (const u64 8)))
+        (if ok (do (set ok (call put_prefixed_int hb (const u32 0) (const u64 0) (const u64 7)))) (do)))
+      (do
+        (let max_ents (call udiv (call dt_hard_max h) (const u64 32)))
+        (if (eq max_ents (const u64 0))
+          (do (set ok (const bool false)))
+          (do
+            (let full (mul max_ents (const u64 2)))
+            (let enc_ric (add (match (rem ric full) (ok v) v (err) (const u64 0)) (const u64 1)))
+            (set ok (call put_prefixed_int hb (const u32 0) enc_ric (const u64 8)))
+            (if ok
+              (do
+                (if (ge base ric)
+                  (do (set ok (call put_prefixed_int hb (const u32 0) (sub base ric) (const u64 7))))
+                  (do (set ok (call put_prefixed_int hb (const u32 128) (sub (sub ric base) (const u64 1)) (const u64 7))))))
+              (do))))))
+    (let lbytes (bytes.to_string lines))
+    (bytes.free lines)
+    (if ok (do (set ok (bytes.append_str hb lbytes))) (do))
+    (let block (bytes.take_string hb))
+    (bytes.free hb)
+    (if (not ok)
+      (do
+        (return (make encode_result (field ok (const bool false))
+                  (field err (const u64 1)) (field data "")))) (do))
+    (if (gt ric (const u64 0))
+      (do
+        (let pv (call st_get_handle h (const u64 20)))
+        (let p1 (vec.push_u32 pv (cast wrap u32 (band stream_id (const u64 4294967295)))))
+        (let p2 (vec.push_u32 pv (cast wrap u32 (shr stream_id (const u64 32)))))
+        (let p3 (vec.push_u32 pv (cast wrap u32 (band ric (const u64 4294967295)))))
+        (let p4 (vec.push_u32 pv (cast wrap u32 (shr ric (const u64 32)))))
+        (let z (const u32 0))
+        (let p5 (vec.push_u32 pv z))
+        (let p6 (vec.push_u32 pv z))
+        (let p7 (vec.push_u32 pv z))
+        (let p8 (vec.push_u32 pv z))
+        (drop p1) (drop p2) (drop p3) (drop p4) (drop p5) (drop p6) (drop p7) (drop p8))
+      (do))
+    (return (make encode_result (field ok (const bool true)) (field err (const u64 0))
+              (field data block))))
+
+  ;; ------------------------------------------------------------------
+  ;; Decoder stream parsing
+  ;; ------------------------------------------------------------------
+
+  (fn psec_find
+    (params (vh i64) (stream_id u64))
+    (ret u64)
+    (effects alloc)
+    (let n (vec.len_u32 vh))
+    (let i (const u64 0))
+    (while (lt i n)
+      (do
+        (let lo (cast wrap u64 (vec.get_u32 vh i (const u32 0))))
+        (let hi (cast wrap u64 (vec.get_u32 vh (add i (const u64 1)) (const u32 0))))
+        (if (eq (bor lo (shl hi (const u64 32))) stream_id)
+          (do (return i)) (do))
+        (set i (add i (const u64 8)))))
+    (return (const u64 18446744073709551615)))
+
+  (fn psec_ric
+    (params (vh i64) (idx u64))
+    (ret u64)
+    (effects alloc)
+    (let lo (cast wrap u64 (vec.get_u32 vh (add idx (const u64 2)) (const u32 0))))
+    (let hi (cast wrap u64 (vec.get_u32 vh (add idx (const u64 3)) (const u32 0))))
+    (return (bor lo (shl hi (const u64 32)))))
+
+  (fn psec_remove
+    (params (vh i64) (idx u64))
+    (ret unit)
+    (effects alloc)
+    (let n (vec.len_u32 vh))
+    (let last (sub n (const u64 8)))
+    (if (lt idx last)
+      (do
+        (let j (const u64 0))
+        (while (lt j (const u64 8))
+          (do
+            (let v (vec.get_u32 vh (add last j) (const u32 0)))
+            (let ok (vec.set_u32 vh (add idx j) v))
+            (drop ok)
+            (set j (add j (const u64 1))))))
+      (do))
+    (let sl (vec.set_len_u32 vh last))
+    (drop sl)
+    (return (const unit)))
+
+  (fn enc_ds_parse_inc
+    (params (h i64) (s string) (pos u64) (limit u64))
+    (ret i64)
+    (effects alloc)
+    (let r (call qpack_read_int s pos limit (const u64 6)))
+    (let st (get r status))
+    (let inc (get r value))
+    (let npos (get r pos))
+    (drop r)
+    (if (eq st (const i64 0)) (do (return (const i64 0))) (do))
+    (if (eq st (const i64 2)) (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (if (eq inc (const u64 0)) (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (let krc (call st_get64 h (const u64 10)))
+    (let ic (call dt_insert_count h))
+    (if (gt inc (sub ic krc)) (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (call st_set64 h (const u64 10) (add krc inc))
+    (return (cast wrap i64 (sub npos pos))))
+
+  (fn enc_ds_parse_ack
+    (params (h i64) (s string) (pos u64) (limit u64))
+    (ret i64)
+    (effects alloc)
+    (let r (call qpack_read_int s pos limit (const u64 7)))
+    (let st (get r status))
+    (let sid (get r value))
+    (let npos (get r pos))
+    (drop r)
+    (if (eq st (const i64 0)) (do (return (const i64 0))) (do))
+    (if (eq st (const i64 2)) (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (let pv (call st_get_handle h (const u64 20)))
+    (let idx (call psec_find pv sid))
+    (if (eq idx (const u64 18446744073709551615))
+      (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (let sric (call psec_ric pv idx))
+    (call psec_remove pv idx)
+    (let krc (call st_get64 h (const u64 10)))
+    (if (gt sric krc) (do (call st_set64 h (const u64 10) sric)) (do))
+    (return (cast wrap i64 (sub npos pos))))
+
+  (fn enc_ds_parse_cancel
+    (params (h i64) (s string) (pos u64) (limit u64))
+    (ret i64)
+    (effects alloc)
+    (let r (call qpack_read_int s pos limit (const u64 6)))
+    (let st (get r status))
+    (let sid (get r value))
+    (let npos (get r pos))
+    (drop r)
+    (if (eq st (const i64 0)) (do (return (const i64 0))) (do))
+    (if (eq st (const i64 2)) (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (let pv (call st_get_handle h (const u64 20)))
+    (let idx (call psec_find pv sid))
+    (if (eq idx (const u64 18446744073709551615))
+      (do (return (sub (const i64 0) (const i64 514)))) (do))
+    (call psec_remove pv idx)
+    (return (cast wrap i64 (sub npos pos))))
+
+  (fn enc_ds_parse_one
+    (params (h i64) (s string) (pos u64) (limit u64))
+    (ret i64)
+    (effects alloc)
+    (if (ge pos limit) (do (return (const i64 0))) (do))
+    (let b (cast wrap u64 (str.byte_at s pos)))
+    (let top2 (band b (const u64 192)))
+    (if (ne (band b (const u64 128)) (const u64 0))
+      (do (return (call enc_ds_parse_ack h s pos limit))) (do))
+    (if (eq top2 (const u64 0))
+      (do (return (call enc_ds_parse_inc h s pos limit))) (do))
+    (if (eq top2 (const u64 64))
+      (do (return (call enc_ds_parse_cancel h s pos limit))) (do))
+    (return (sub (const i64 0) (const i64 514))))
+
+  (fn enc_ds_parse_buffer
+    (params (h i64) (s string))
+    (ret i64)
+    (effects alloc)
+    (let limit (str.len s))
+    (let pos (const u64 0))
+    (let stop (const bool false))
+    (let err (const i64 0))
+    (while (and (not stop) (and (eq err (const i64 0)) (lt pos limit)))
+      (do
+        (let r (call enc_ds_parse_one h s pos limit))
+        (if (lt r (const i64 0))
+          (do (set err r))
+          (do
+            (if (eq r (const i64 0))
+              (do (set stop (const bool true)))
+              (do (set pos (add pos (cast wrap u64 r)))))))))
+    (if (lt err (const i64 0)) (do (return err)) (do))
+    (return (cast wrap i64 pos)))
+
+  (fn qpack_enc_recv_decoder_stream
+    (doc "Feed bytes from the QPACK decoder stream. Returns 0 or QPACK_DECODER_STREAM_ERROR.")
+    (params (h i64) (data string) (off u64) (len u64))
+    (ret u64)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do
+        (let bc (call enc_bad_code h))
+        (return (select (eq bc (const u64 0)) (call err_qpack_decoder_stream) bc))) (do))
+    (if (gt off (str.len data)) (do (return (const u64 0))) (do))
+    (let end (add off len))
+    (if (gt end (str.len data)) (do (set end (str.len data))) (do))
+    (let src (str.slice data off (sub end off)))
+    (if (ne (call st_get h (const u64 15)) (const u64 0))
+      (do
+        (let oldh (call st_get_handle h (const u64 18)))
+        (let old (str.pinned oldh))
+        (str.unpin oldh)
+        (set src (str.concat old src))
+        (call st_set h (const u64 15) (const u64 0))) (do))
+    (let r (call enc_ds_parse_buffer h src))
+    (if (lt r (const i64 0))
+      (do
+        (let code (call err_qpack_decoder_stream))
+        (call enc_mark_bad h code)
+        (return code)) (do))
+    (let consumed (cast wrap u64 r))
+    (let slen (str.len src))
+    (if (lt consumed slen)
+      (do
+        (let rem (str.slice src consumed (sub slen consumed)))
+        (let rh (str.pin rem))
+        (call st_set_handle h (const u64 18) rh)
+        (call st_set h (const u64 15) (const u64 1)))
+      (do))
+    (return (const u64 0)))
+
+  (fn qpack_enc_set_max_capacity
+    (doc "Apply the peer's QPACK_MAX_TABLE_CAPACITY/QPACK_BLOCKED_STREAMS settings to the encoder.")
+    (params (h i64) (cap u64) (max_blocked u64))
+    (ret u64)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 14)) (const u64 0))
+      (do (return (call err_qpack_decoder_stream))) (do))
+    (call st_set64 h (const u64 0) cap)
+    (call st_set h (const u64 12)
+      (select (gt max_blocked (const u64 4294967295)) (const u64 4294967295) max_blocked))
+    (call st_set64 h (const u64 2) cap)
+    (let krc (call st_get64 h (const u64 10)))
+    (let go (const bool true))
+    (while go
+      (do
+        (let bytes (call dt_bytes h))
+        (if (le bytes cap)
+          (do (set go (const bool false)))
+          (do
+            (let eok (call dt_evict_one h krc))
+            (if (not eok) (do (return (const u64 1))) (do))))))
+    (let ov (call st_get_handle h (const u64 22)))
+    (let qok (call qv_put_int ov (const u64 32) cap (const u64 5)))
+    (if qok (do (return (const u64 0))) (do (return (const u64 1)))))
+)

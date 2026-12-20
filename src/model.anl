@@ -1,0 +1,335 @@
+(anl 1
+  (module anhttp3.model)
+
+  ;; ------------------------------------------------------------------
+  ;; HTTP/3 (RFC 9114) frames and stream types
+  ;; ------------------------------------------------------------------
+
+  (fn ft_data (params) (ret u64) (effects) (return (const u64 0)))
+  (fn ft_headers (params) (ret u64) (effects) (return (const u64 1)))
+  (fn ft_cancel_push (params) (ret u64) (effects) (return (const u64 3)))
+  (fn ft_settings (params) (ret u64) (effects) (return (const u64 4)))
+  (fn ft_push_promise (params) (ret u64) (effects) (return (const u64 5)))
+  (fn ft_goaway (params) (ret u64) (effects) (return (const u64 7)))
+  (fn ft_max_push_id (params) (ret u64) (effects) (return (const u64 13)))
+  (fn ft_priority_update (params) (ret u64) (effects) (return (const u64 987631)))
+  (fn ft_priority_update_push (params) (ret u64) (effects) (return (const u64 987632)))
+  (fn ft_origin (params) (ret u64) (effects) (return (const u64 12)))
+
+  (fn st_control (params) (ret u64) (effects) (return (const u64 0)))
+  (fn st_push (params) (ret u64) (effects) (return (const u64 1)))
+  (fn st_qpack_encoder (params) (ret u64) (effects) (return (const u64 2)))
+  (fn st_qpack_decoder (params) (ret u64) (effects) (return (const u64 3)))
+
+  ;; Settings identifiers
+  (fn set_qpack_max_table_capacity (params) (ret u64) (effects) (return (const u64 1)))
+  (fn set_max_field_section_size (params) (ret u64) (effects) (return (const u64 6)))
+  (fn set_qpack_blocked_streams (params) (ret u64) (effects) (return (const u64 7)))
+  (fn set_enable_connect_protocol (params) (ret u64) (effects) (return (const u64 8)))
+  (fn set_h3_datagram (params) (ret u64) (effects) (return (const u64 51)))
+
+  ;; HTTP/3 error codes (RFC 9114 section 8.1, RFC 9204 section 6)
+  (fn err_h3_no_error (params) (ret u64) (effects) (return (const u64 256)))
+  (fn err_h3_general_protocol (params) (ret u64) (effects) (return (const u64 257)))
+  (fn err_h3_internal (params) (ret u64) (effects) (return (const u64 258)))
+  (fn err_h3_stream_creation (params) (ret u64) (effects) (return (const u64 259)))
+  (fn err_h3_closed_critical_stream (params) (ret u64) (effects) (return (const u64 260)))
+  (fn err_h3_frame_unexpected (params) (ret u64) (effects) (return (const u64 261)))
+  (fn err_h3_frame_error (params) (ret u64) (effects) (return (const u64 262)))
+  (fn err_h3_excessive_load (params) (ret u64) (effects) (return (const u64 263)))
+  (fn err_h3_id_error (params) (ret u64) (effects) (return (const u64 264)))
+  (fn err_h3_settings_error (params) (ret u64) (effects) (return (const u64 265)))
+  (fn err_h3_missing_settings (params) (ret u64) (effects) (return (const u64 266)))
+  (fn err_h3_request_rejected (params) (ret u64) (effects) (return (const u64 267)))
+  (fn err_h3_request_cancelled (params) (ret u64) (effects) (return (const u64 268)))
+  (fn err_h3_request_incomplete (params) (ret u64) (effects) (return (const u64 269)))
+  (fn err_h3_message_error (params) (ret u64) (effects) (return (const u64 270)))
+  (fn err_h3_connect_error (params) (ret u64) (effects) (return (const u64 271)))
+  (fn err_h3_version_fallback (params) (ret u64) (effects) (return (const u64 272)))
+  (fn err_qpack_decompression (params) (ret u64) (effects) (return (const u64 512)))
+  (fn err_qpack_encoder_stream (params) (ret u64) (effects) (return (const u64 513)))
+  (fn err_qpack_decoder_stream (params) (ret u64) (effects) (return (const u64 514)))
+
+  ;; Roles
+  (fn role_client (params) (ret u64) (effects) (return (const u64 0)))
+  (fn role_server (params) (ret u64) (effects) (return (const u64 1)))
+
+  ;; QPACK result status
+  (fn qp_err (params) (ret i64) (effects) (return (const i64 0)))
+  (fn qp_ok (params) (ret i64) (effects) (return (const i64 1)))
+  (fn qp_blocked (params) (ret i64) (effects) (return (const i64 2)))
+
+  ;; Receive result status
+  (fn rx_ok (params) (ret i64) (effects) (return (const i64 0)))
+  (fn rx_conn_error (params) (ret i64) (effects) (return (const i64 1)))
+  (fn rx_stream_error (params) (ret i64) (effects) (return (const i64 2)))
+
+  ;; Event types
+  (fn ev_headers (params) (ret i64) (effects) (return (const i64 1)))
+  (fn ev_data (params) (ret i64) (effects) (return (const i64 2)))
+  (fn ev_settings (params) (ret i64) (effects) (return (const i64 3)))
+  (fn ev_goaway (params) (ret i64) (effects) (return (const i64 4)))
+  (fn ev_max_push_id (params) (ret i64) (effects) (return (const i64 5)))
+  (fn ev_cancel_push (params) (ret i64) (effects) (return (const i64 6)))
+  (fn ev_push_promise (params) (ret i64) (effects) (return (const i64 7)))
+  (fn ev_frame (params) (ret i64) (effects) (return (const i64 8)))
+  (fn ev_end_stream (params) (ret i64) (effects) (return (const i64 9)))
+  (fn ev_stream_closed (params) (ret i64) (effects) (return (const i64 10)))
+
+  ;; Header event flags
+  (fn hf_initial (params) (ret u64) (effects) (return (const u64 0)))
+  (fn hf_trailers (params) (ret u64) (effects) (return (const u64 1)))
+  (fn hf_fin (params) (ret u64) (effects) (return (const u64 2)))
+  (fn hf_blocked_resumed (params) (ret u64) (effects) (return (const u64 4)))
+  (fn hf_informational (params) (ret u64) (effects) (return (const u64 8)))
+
+  ;; ------------------------------------------------------------------
+  ;; Result and view types
+  ;; ------------------------------------------------------------------
+
+  (type struct qpack_result
+    (field status i64)        ;; qp_err / qp_ok / qp_blocked
+    (field err u64)           ;; HTTP/3 error code on failure
+    (field body string)       ;; concatenated decoded field bytes
+    (field hdr_count u64)
+    (field ric u64))          ;; required insert count (decoded)
+
+  (type struct encode_result
+    (field ok bool)
+    (field err u64)
+    (field data string))
+
+  (type struct buf_result
+    (field ok bool)
+    (field data string))
+
+  (type struct u64_result
+    (field status i64)
+    (field err u64)
+    (field value u64)
+    (field pos u64))
+
+  (type struct h3_recv_result
+    (field status i64)        ;; rx_ok / rx_conn_error / rx_stream_error
+    (field err u64)           ;; HTTP/3 or QPACK error code
+    (field consumed u64)
+    (field stream_id u64))
+
+  (type struct http_msg_info
+    (field err u64)
+    (field content_length u64)
+    (field has_content_length bool)
+    (field method_head bool)
+    (field method_connect bool)
+    (field status_code u64)
+    (field informational bool)
+    (field no_body bool))
+
+  (type struct field_line_result
+    (field status i64)        ;; 0 ok, 1 error
+    (field err u64)
+    (field pos u64)
+    (field name string)
+    (field value string))
+
+  (type struct str_result
+    (field status i64)        ;; 0 incomplete, 1 ok, 2 error
+    (field err u64)
+    (field data string)
+    (field pos u64))
+
+  (type struct h3_frame
+    (field status i64)        ;; 0 incomplete, 1 frame, 2 error
+    (field err u64)
+    (field ftype u64)
+    (field flen u64)
+    (field payload_off u64)
+    (field payload_len u64)
+    (field header_len u64))
+
+  (type struct setting_entry
+    (field id u64)
+    (field value u64))
+
+  (type struct conn_config
+    (field role u64)
+    (field max_table_capacity u64)
+    (field max_blocked_streams u64)
+    (field max_field_section_size u64))
+
+  ;; ------------------------------------------------------------------
+  ;; Small numeric helpers
+  ;; ------------------------------------------------------------------
+
+  (fn udiv
+    (inline)
+    (params (a u64) (b u64))
+    (ret u64)
+    (effects)
+    (return (match (div a b) (ok v) v (err) (const u64 0))))
+
+  (fn urem
+    (inline)
+    (params (a u64) (b u64))
+    (ret u64)
+    (effects)
+    (return (match (rem a b) (ok v) v (err) (const u64 0))))
+
+  (fn be16
+    (params (s string) (off u64))
+    (ret u64)
+    (effects)
+    (let a (cast wrap u64 (str.byte_at s off)))
+    (let b (cast wrap u64 (str.byte_at s (add off (const u64 1)))))
+    (return (bor (shl a (const u64 8)) b)))
+
+  (fn be32
+    (params (s string) (off u64))
+    (ret u64)
+    (effects)
+    (let a (cast wrap u64 (str.byte_at s off)))
+    (let b (cast wrap u64 (str.byte_at s (add off (const u64 1)))))
+    (let c (cast wrap u64 (str.byte_at s (add off (const u64 2)))))
+    (let d (cast wrap u64 (str.byte_at s (add off (const u64 3)))))
+    (return (bor (bor (shl a (const u64 24)) (shl b (const u64 16)))
+                 (bor (shl c (const u64 8)) d))))
+
+  ;; Pack / unpack i64 handles (used for str.pin ids and nested vec handles).
+  (fn handle_to_lo
+    (inline)
+    (params (h i64))
+    (ret u32)
+    (effects)
+    (return (cast wrap u32 (band (cast wrap u64 h) (const u64 4294967295)))))
+
+  (fn handle_to_hi
+    (inline)
+    (params (h i64))
+    (ret u32)
+    (effects)
+    (return (cast wrap u32 (shr (cast wrap u64 h) (const u64 32)))))
+
+  (fn handle_from
+    (inline)
+    (params (lo u32) (hi u32))
+    (ret i64)
+    (effects)
+    (let a (cast wrap u64 lo))
+    (let b (shl (cast wrap u64 hi) (const u64 32)))
+    (return (cast wrap i64 (bor a b))))
+
+  ;; Split u64 into two u32 words inside a u32 vector.
+  (fn st_get64
+    (inline)
+    (params (h i64) (idx u64))
+    (ret u64)
+    (effects alloc)
+    (let lo (cast wrap u64 (vec.get_u32 h idx (const u32 0))))
+    (let hi (cast wrap u64 (vec.get_u32 h (add idx (const u64 1)) (const u32 0))))
+    (return (bor lo (shl hi (const u64 32)))))
+
+  (fn st_set64
+    (inline)
+    (params (h i64) (idx u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let ok1 (vec.set_u32 h idx (cast wrap u32 (band v (const u64 4294967295)))))
+    (let ok2 (vec.set_u32 h (add idx (const u64 1)) (cast wrap u32 (shr v (const u64 32)))))
+    (drop ok1) (drop ok2)
+    (return (const unit)))
+
+  (fn st_get
+    (inline)
+    (params (h i64) (idx u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (vec.get_u32 h idx (const u32 0)))))
+
+  (fn st_set
+    (inline)
+    (params (h i64) (idx u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let ok (vec.set_u32 h idx (cast wrap u32 v)))
+    (drop ok)
+    (return (const unit)))
+
+  (fn st_get_handle
+    (inline)
+    (params (h i64) (idx u64))
+    (ret i64)
+    (effects alloc)
+    (let lo (vec.get_u32 h idx (const u32 0)))
+    (let hi (vec.get_u32 h (add idx (const u64 1)) (const u32 0)))
+    (return (call handle_from lo hi)))
+
+  (fn st_set_handle
+    (inline)
+    (params (h i64) (idx u64) (vh i64))
+    (ret unit)
+    (effects alloc)
+    (let lo (call handle_to_lo vh))
+    (let hi (call handle_to_hi vh))
+    (let ok1 (vec.set_u32 h idx lo))
+    (let ok2 (vec.set_u32 h (add idx (const u64 1)) hi))
+    (drop ok1) (drop ok2)
+    (return (const unit)))
+
+  ;; Grow/grow-ensure a u32 vector to at least len elements (zero-filled).
+  (fn vec_ensure
+    (params (h i64) (n u64))
+    (ret bool)
+    (effects alloc)
+    (let cur (vec.len_u32 h))
+    (if (ge cur n) (do (return (const bool true))) (do))
+    (let ok (vec.reserve_u32 h n))
+    (if (not ok) (do (return (const bool false))) (do))
+    (let r (vec.set_len_u32 h n))
+    (return r))
+
+  (fn bytes_to_str
+    (params (hb i64))
+    (ret string)
+    (effects alloc)
+    (let s (bytes.take_string hb))
+    (bytes.free hb)
+    (return s))
+
+  ;; Write an RFC 7541/9204 prefixed integer into a bytes handle.
+  (fn put_prefixed_int
+    (params (hb i64) (first u32) (value u64) (prefix u64))
+    (ret bool)
+    (effects alloc)
+    (let k (sub (shl (const u64 1) prefix) (const u64 1)))
+    (if (lt value k)
+      (do
+        (let b (bor (band (cast wrap u64 first) (bitnot k)) value))
+        (return (bytes.append_u8 hb (cast wrap u32 b))))
+      (do
+        (let b0 (bor (band (cast wrap u64 first) (bitnot k)) k))
+        (let ok0 (bytes.append_u8 hb (cast wrap u32 b0)))
+        (let n (sub value k))
+        (let ok (const bool true))
+        (while (and ok (ge n (const u64 128)))
+          (do
+            (let low (band n (const u64 127)))
+            (set ok (bytes.append_u8 hb (cast wrap u32 (bor low (const u64 128)))))
+            (set n (shr n (const u64 7)))))
+        (if ok
+          (do (set ok (bytes.append_u8 hb (cast wrap u32 n))))
+          (do))
+        (return (and ok0 ok)))))
+
+  ;; Append a string as bytes to a bytes handle.
+  (fn append_field
+    (params (hb i64) (s string))
+    (ret bool)
+    (effects alloc)
+    (return (bytes.append_str hb s)))
+
+  ;; Append a raw byte range [off, off+len) of s to a bytes handle.
+  (fn append_range
+    (params (hb i64) (s string) (off u64) (len u64))
+    (ret bool)
+    (effects alloc)
+    (return (bytes.append_range hb s off (add off len)))))

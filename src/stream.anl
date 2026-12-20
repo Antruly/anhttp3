@@ -1,0 +1,253 @@
+(anl 1
+  (module anhttp3.stream)
+
+  (import "model.anl"
+    (only st_get st_set st_get64 st_set64 st_get_handle st_set_handle vec_ensure))
+
+  ;; Connection stream table layout: records start at word 64, 32 u32 each.
+  ;; Record offsets:
+  ;;   0..1 stream_id          2 kind (0 bidi, 1 uni)
+  ;;   3 uni_type (0 unknown, 1 control, 2 push, 3 qpack enc, 4 qpack dec, 5 ignore)
+  ;;   4 flags                 5 parser state
+  ;;   6..7 varint accumulator 8 varint need   9 varint seen
+  ;;  10..11 frame type       12..13 frame length  14..15 payload remaining
+  ;;  16..17 payload bytes handle  18 buffer-set
+  ;;  19..20 content-length   21 content-length-set
+  ;;  22..23 data received    24 method flags (bit0 HEAD, bit1 CONNECT)
+  ;;  25 status code          26 pending trailers flag
+  ;;  27 last headers kind (0 none, 1 informational, 2 initial/final, 3 trailers)
+
+  (fn stream_base
+    (inline)
+    (params (si u64))
+    (ret u64)
+    (effects)
+    (return (add (const u64 64) (shl si (const u64 5)))))
+
+  (fn conn_stream_count
+    (inline)
+    (params (c i64))
+    (ret u64)
+    (effects alloc)
+    (return (call st_get c (const u64 33))))
+
+  (fn stream_get
+    (inline)
+    (params (c i64) (si u64) (off u64))
+    (ret u64)
+    (effects alloc)
+    (let base (call stream_base si))
+    (return (call st_get c (add base off))))
+
+  (fn stream_set
+    (inline)
+    (params (c i64) (si u64) (off u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let base (call stream_base si))
+    (call st_set c (add base off) v)
+    (return (const unit)))
+
+  (fn stream_get64
+    (inline)
+    (params (c i64) (si u64) (off u64))
+    (ret u64)
+    (effects alloc)
+    (let base (call stream_base si))
+    (return (call st_get64 c (add base off))))
+
+  (fn stream_set64
+    (inline)
+    (params (c i64) (si u64) (off u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let base (call stream_base si))
+    (call st_set64 c (add base off) v)
+    (return (const unit)))
+
+  (fn stream_flag
+    (inline)
+    (params (c i64) (si u64) (bit u64))
+    (ret bool)
+    (effects alloc)
+    (let fl (call stream_get c si (const u64 4)))
+    (return (ne (band fl bit) (const u64 0))))
+
+  (fn stream_set_flag
+    (inline)
+    (params (c i64) (si u64) (bit u64))
+    (ret unit)
+    (effects alloc)
+    (let fl (call stream_get c si (const u64 4)))
+    (call stream_set c si (const u64 4) (bor fl bit))
+    (return (const unit)))
+
+  (fn stream_clear_flag
+    (inline)
+    (params (c i64) (si u64) (bit u64))
+    (ret unit)
+    (effects alloc)
+    (let fl (call stream_get c si (const u64 4)))
+    (call stream_set c si (const u64 4) (band fl (bitnot bit)))
+    (return (const unit)))
+
+  (fn stream_find
+    (doc "Find the active stream record index for stream_id, or U64_MAX.")
+    (params (c i64) (stream_id u64))
+    (ret u64)
+    (effects alloc)
+    (let n (call conn_stream_count c))
+    (let i (const u64 0))
+    (while (lt i n)
+      (do
+        (if (eq (call stream_get64 c i (const u64 0)) stream_id)
+          (do (return i)) (do))
+        (set i (add i (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
+  (fn stream_new
+    (doc "Allocate a stream record and return its slot index.")
+    (params (c i64) (stream_id u64) (kind u64) (utype u64))
+    (ret u64)
+    (effects alloc)
+    (let si (call conn_stream_count c))
+    (let base (call stream_base si))
+    (let ok (call vec_ensure c (add base (const u64 32))))
+    (drop ok)
+    (let j (const u64 0))
+    (while (lt j (const u64 32))
+      (do
+        (let s (vec.set_u32 c (add base j) (const u32 0)))
+        (drop s)
+        (set j (add j (const u64 1)))))
+    (call st_set c (const u64 33) (add si (const u64 1)))
+    (call stream_set64 c si (const u64 0) stream_id)
+    (call stream_set c si (const u64 2) kind)
+    (call stream_set c si (const u64 3) utype)
+    (return si))
+
+  (fn stream_remove
+    (doc "Remove stream slot si by swapping the last record into it.")
+    (params (c i64) (si u64))
+    (ret unit)
+    (effects alloc)
+    (let n (call conn_stream_count c))
+    (if (eq n (const u64 0)) (do (return (const unit))) (do))
+    (let last (sub n (const u64 1)))
+    (if (lt si last)
+      (do
+        (let bsrc (call stream_base last))
+        (let bdst (call stream_base si))
+        (let j (const u64 0))
+        (while (lt j (const u64 32))
+          (do
+            (let v (vec.get_u32 c (add bsrc j) (const u32 0)))
+            (let ok (vec.set_u32 c (add bdst j) v))
+            (drop ok)
+            (set j (add j (const u64 1))))))
+      (do))
+    (let nn (sub n (const u64 1)))
+    (call st_set c (const u64 33) nn)
+    (let newlen (add (const u64 64) (shl nn (const u64 5))))
+    (let r (vec.set_len_u32 c newlen))
+    (drop r)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; Incremental QUIC varint reader stored in the record
+  ;; ------------------------------------------------------------------
+
+  (fn stream_varint_step
+    (doc "Feed one byte into the record varint reader; returns 1 and stores value in VVAL when complete, 0 if more bytes are needed.")
+    (params (c i64) (si u64) (b u64))
+    (ret i64)
+    (effects alloc)
+    (let seen (call stream_get c si (const u64 9)))
+    (let val (const u64 0))
+    (let need (const u64 0))
+    (if (eq seen (const u64 0))
+      (do
+        (let tag (shr b (const u64 6)))
+        (set need (shl (const u64 1) tag))
+        (set val (band b (const u64 63)))
+        (set seen (const u64 1)))
+      (do
+        (set need (call stream_get c si (const u64 8)))
+        (let old (call stream_get64 c si (const u64 6)))
+        (set val (bor (shl old (const u64 8)) b))
+        (set seen (add seen (const u64 1)))))
+    (if (ge seen need)
+      (do
+        (call stream_set64 c si (const u64 6) val)
+        (call stream_set c si (const u64 8) need)
+        (call stream_set c si (const u64 9) (const u64 0))
+        (return (const i64 1)))
+      (do
+        (call stream_set64 c si (const u64 6) val)
+        (call stream_set c si (const u64 8) need)
+        (call stream_set c si (const u64 9) seen)
+        (return (const i64 0)))))
+
+  ;; ------------------------------------------------------------------
+  ;; Per-stream payload / blocked byte buffer (nested std.bytes handle)
+  ;; ------------------------------------------------------------------
+
+  (fn stream_buf_reset
+    (params (c i64) (si u64))
+    (ret unit)
+    (effects alloc)
+    (if (ne (call stream_get c si (const u64 18)) (const u64 0))
+      (do
+        (let base (call stream_base si))
+        (let h (call st_get_handle c (add base (const u64 16))))
+        (bytes.free h)
+        (call stream_set_handle c si (const u64 16) (const i64 0))
+        (call stream_set c si (const u64 18) (const u64 0)))
+      (do))
+    (return (const unit)))
+
+  (fn stream_set_handle
+    (params (c i64) (si u64) (off u64) (vh i64))
+    (ret unit)
+    (effects alloc)
+    (let base (call stream_base si))
+    (call st_set_handle c (add base off) vh)
+    (return (const unit)))
+
+  (fn stream_buf_ensure
+    (params (c i64) (si u64))
+    (ret i64)
+    (effects alloc)
+    (if (eq (call stream_get c si (const u64 18)) (const u64 0))
+      (do
+        (let hb (bytes.new (const u64 128)))
+        (call stream_set_handle c si (const u64 16) hb)
+        (call stream_set c si (const u64 18) (const u64 1))
+        (return hb))
+      (do
+        (let base (call stream_base si))
+        (return (call st_get_handle c (add base (const u64 16)))))))
+
+  (fn stream_buf_append
+    (params (c i64) (si u64) (data string) (off u64) (len u64))
+    (ret bool)
+    (effects alloc)
+    (if (eq len (const u64 0)) (do (return (const bool true))) (do))
+    (let hb (call stream_buf_ensure c si))
+    (return (bytes.append_range hb data off (add off len))))
+
+  (fn stream_buf_take
+    (doc "Take buffered bytes as a string and reset the buffer.")
+    (params (c i64) (si u64))
+    (ret string)
+    (effects alloc)
+    (if (eq (call stream_get c si (const u64 18)) (const u64 0))
+      (do (return "")) (do))
+    (let base (call stream_base si))
+    (let hb (call st_get_handle c (add base (const u64 16))))
+    (let s (bytes.take_string hb))
+    (bytes.free hb)
+    (call st_set_handle c (add base (const u64 16)) (const i64 0))
+    (call stream_set c si (const u64 18) (const u64 0))
+    (return s))
+)
