@@ -8,7 +8,7 @@
   (import "../../src/qpack_dec.anl"
     (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
           qpack_dec_decode_section qpack_dec_decode_section_into
-          qpack_dec_resume qpack_dec_decoder_stream))
+          qpack_dec_resume qpack_dec_resume_into qpack_dec_decoder_stream))
   (import "../../src/qpack_enc.anl"
     (only qpack_enc_new qpack_enc_free qpack_enc_encode qpack_enc_encode_into
           qpack_enc_encoder_stream))
@@ -160,6 +160,7 @@
         (drop p1) (drop p2)
         (set i (add i (const u64 1)))))
     (let sp (vec.new_u32 (const u64 128)))
+    (let rhb (bytes.new (const u64 256)))
     (let t0 (time.monotonic_ns))
     (let acc (const u64 0))
     (set i (const u64 0))
@@ -173,7 +174,7 @@
         (if (ne st1 (call qp_blocked)) (do (abort)) (do))
         (let er (call qpack_dec_recv_encoder_stream d es (const u64 0) (str.len es)))
         (if (ne er (const u64 0)) (do (abort)) (do))
-        (let r2 (call qpack_dec_resume d sid sp))
+        (let r2 (call qpack_dec_resume_into d sid sp rhb))
         (let st2 (get r2 status))
         (let hc (get r2 hdr_count))
         (drop r2)
@@ -184,6 +185,7 @@
     (let t1 (time.monotonic_ns))
     (call report "qpack_blocked_stream" iters (sub t1 t0))
     (drop acc)
+    (bytes.free rhb)
     (vec.free_u32 sp)
     (set i (const u64 0))
     (while (lt i iters)
@@ -211,7 +213,7 @@
     (call qpack_dec_free dec)
     (return (const unit)))
 
-  (fn drain_conn (params (c i64)) (ret u64) (effects alloc)
+  (fn drain_conn (inline) (params (c i64)) (ret u64) (effects alloc)
     (let ds (call h3_events_drain c))
     (let ev (get ds events))
     (let hc (get ds headers))
@@ -286,17 +288,17 @@
     (return (const unit)))
 
   (fn build_data_frame (params) (ret string) (effects alloc)
-    (let hb (bytes.new (const u64 16800000)))
+    (let hb (bytes.new (const u64 16777221)))
     (let h0 (bytes.append_u8 hb (const u32 0)))
     (let h1 (bytes.append_u8 hb (const u32 129)))
     (let h2 (bytes.append_u8 hb (const u32 0)))
     (let h3 (bytes.append_u8 hb (const u32 0)))
     (let h4 (bytes.append_u8 hb (const u32 0)))
     (drop h0) (drop h1) (drop h2) (drop h3) (drop h4)
-    (let chunk (str.repeat "0123456789abcdef" (const u64 4096)))
-    (let i (const u64 0))
-    (while (lt i (const u64 256))
-      (do (let ok (bytes.append_str hb chunk)) (drop ok) (set i (add i (const u64 1)))))
+    (let sl (bytes.set_len hb (const u64 16777221)))
+    (drop sl)
+    (let xp (bytes.xor_pattern hb (const u64 5) (const u64 16777216) "0123456789abcdef"))
+    (drop xp)
     (let s (bytes.take_string hb))
     (bytes.free hb)
     (return s))
