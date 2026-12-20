@@ -102,7 +102,18 @@ split_test: 3771 split variants (2098 qpack, 1638 conn, 35 blocked), 0 failures
 ```
 
 The differential harness compares verdict/error codes, decoded header lists and
-outbound byte sequences for each command script. The encoder differential runs
+outbound byte sequences for each command script. The buffer-reuse/fast APIs added
+in this round (`qpack_dec_decode_section_into`, `qpack_enc_encode_into`,
+`h3_recv_stream_fast`, `h3_event_pop_summary`, `h3_events_drain`) are
+semantics-preserving: the fast receive wrapper delegates every non-fast-path
+input to `h3_recv_stream_full`, `h3_events_drain` returns the same aggregate
+event/header/data counts as popping each event (and preserves `h3_event_id` on
+DATA/HEADERS), and the encoder field cache is keyed on the exact field name,
+value and Huffman flag and is only used when automatic insertion is off and the
+dynamic table is empty. The oracle CLI tests, whitelist classification, RFC
+vectors, deterministic corpus and split-invariance results below are unchanged;
+unit tests `test_buffer_reuse_and_cache` and `test_fast_and_drain` cover the new
+paths. The encoder differential runs
 both directions: anhttp3 encoder → nghttp3 decoder and nghttp3 encoder →
 anhttp3 decoder. Split-invariance feeds encoder-stream/decoder-stream and
 stream bytes at byte boundaries (every boundary up to 16 bytes, sampled for

@@ -149,7 +149,12 @@ events. `h3_emit_settings`, `h3_emit_headers`, `h3_emit_data`,
 `h3_emit_qpack_enc`, `h3_emit_qpack_dec` and `h3_send_frame` build outbound
 bytes; `h3_emit` drains the generic frame buffer. `h3_event_*` accessors expose
 headers as spans over `h3_event_data`, DATA slices, SETTINGS key/values, and
-control-frame ids; `h3_event_pop` releases pinned views.
+control-frame ids; `h3_event_pop` releases pinned views. `h3_recv_stream_fast`
+is a semantics-preserving wrapper with an inlined fast path for cached
+bidirectional DATA continuation chunks (falling back to
+`h3_recv_stream_full`); `h3_event_pop_summary` pops one event and returns its
+type plus header-count/data-length summary, and `h3_events_drain` drains all
+queued events into aggregate counts while unpinning payloads.
 
 ### QPACK decoder and encoder
 
@@ -183,14 +188,20 @@ The decoder supports blocked sections: `qp_blocked` stores the section against
 `max_blocked`; feeding encoder-stream inserts and calling `qpack_dec_resume`
 yields the decoded fields once the Required Insert Count is available. The
 encoder supports explicit insert/duplicate/name-reference APIs and optional
-automatic insertion (`qpack_enc_set_auto_insert`).
+automatic insertion (`qpack_enc_set_auto_insert`). Caller-buffer variants
+`qpack_dec_decode_section_into(..., hb)` and `qpack_enc_encode_into(..., out_hb)`
+reuse a bytes handle across calls and return the result body/data as a view
+valid until that handle is modified. When automatic insertion is off and the
+dynamic table is empty, the encoder replays repeated fields from a bounded
+256-slot cache keyed on `(name, value, huffman flag)`.
 
 ### Huffman and frame helpers
 
 - `huffman_encode(s, off, len) -> string`,
   `huffman_decode(s, off, len) -> buf_result{ok, data}`,
   plus streaming `huffman_encode_append(hb, ...)` and
-  `huffman_decode_append(hb, ...)`.
+  `huffman_decode_append(hb, ...)` (append into a reusable bytes buffer; the
+  encoder accepts the exact encoded length, or computes it).
 - `varint_get(s, off, limit) -> u64_result{status, err, value, pos}`,
   `varint_put(hb, v) -> bool`, `frame_parse(s, off, len) -> h3_frame`,
   `settings_validate(s, off, len, role) -> error code`.
@@ -224,23 +235,25 @@ median ns per operation (min in parentheses in the full report). Ratio is
 
 | Workload | nghttp3 native | anhttp3 native | Ratio | Stage 1 (≥1.20×) | Stage 2 (≥1.30×) |
 | --- | ---: | ---: | ---: | --- | --- |
-| qpack_decode_browser | 2474.9 ns | 1886.0 ns | 1.31× | pass | pass |
-| qpack_decode_100 | 28355.5 ns | 21894.4 ns | 1.30× | pass | fail |
-| qpack_encode_browser | 1290.5 ns | 1161.7 ns | 1.11× | fail | fail |
-| qpack_encode_100 | 17294.2 ns | 11830.4 ns | 1.46× | pass | pass |
-| huffman_decode | 22130.5 ns | 18145.1 ns | 1.22× | pass | fail |
-| qpack_blocked_stream | 939.5 ns | 397.0 ns | 2.37× | pass | pass |
-| qpack_encoder_stream | 10772.8 ns | 8452.4 ns | 1.27× | pass | fail |
-| frame_parse_stream | 13357.7 ns | 10823.0 ns | 1.23× | pass | fail |
-| request_stream | 1161.8 ns | 702.8 ns | 1.65× | pass | pass |
-| data_stream | 12361.5 ns | 11289.0 ns | 1.10× | fail | fail |
+| qpack_decode_browser | 2420.0 ns | 1438.2 ns | 1.68× | pass | pass |
+| qpack_decode_100 | 27512.2 ns | 19664.1 ns | 1.40× | pass | pass |
+| qpack_encode_browser | 1263.2 ns | 446.4 ns | 2.83× | pass | pass |
+| qpack_encode_100 | 17054.0 ns | 4957.5 ns | 3.44× | pass | pass |
+| huffman_decode | 21661.8 ns | 13317.4 ns | 1.63× | pass | pass |
+| qpack_blocked_stream | 924.3 ns | 394.5 ns | 2.34× | pass | pass |
+| qpack_encoder_stream | 10716.0 ns | 6988.5 ns | 1.53× | pass | pass |
+| frame_parse_stream | 13067.4 ns | 4636.7 ns | 2.82× | pass | pass |
+| request_stream | 1134.9 ns | 536.9 ns | 2.11× | pass | pass |
+| data_stream | 12524.0 ns | 8168.8 ns | 1.53× | pass | pass |
 
-Stage 1: 8/10 workloads pass; Stage 2: 4/10 pass. Peak RSS: nghttp3 17.8 MiB,
-anhttp3 37.1 MiB (AnLang string arena retains returned strings until process
-exit). `valk` could not be built from the source-only snapshot, so no valk
-numbers are claimed. Full tables (including nghttp3 `-O3` and anhttp3
-`--cpu baseline`, min values, invocation counts, payload descriptions and
-remaining-gap analysis) are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Stage 1: 10/10 workloads pass; Stage 2: 10/10 pass. Peak RSS: nghttp3 17.8 MiB,
+anhttp3 19.1 MiB (down from 37.1 MiB by reusing decode/encode buffers in the
+harness and a connection header buffer; the 16 MiB `data_stream` frame is
+present in both harnesses). `valk` could not be built from the source-only
+snapshot, so no valk numbers are claimed. Full tables (including nghttp3 `-O3`
+and anhttp3 `--cpu baseline`, min values, invocation counts, payload
+descriptions, callgrind Ir and remaining-gap analysis) are in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ## Status
 

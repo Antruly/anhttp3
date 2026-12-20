@@ -9,6 +9,11 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Reusable-buffer and fast-path APIs: `qpack_dec_decode_section_into`,
+  `qpack_enc_encode_into`, `h3_recv_stream_fast` (semantics-preserving fast
+  wrapper with fallback), `h3_event_pop_summary`, and `h3_events_drain` with
+  `h3_drain_stats`; tests cover buffer reuse, encoder cache invalidation and
+  fast/full receive + event-drain equivalence.
 - Repository rules and documentation: `README.md` / `README.zh-CN.md`,
   `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `GOVERNANCE.md`,
   `DISCLAIMER.md`, `AGENTS.md`, `THIRD_PARTY_NOTICES.md`,
@@ -28,6 +33,24 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Huffman codec: 64-bit bit accumulators with batched `bytes.store_u64_le`
+  output, redesigned 12-bit decode table (kind/bit-count in high bits),
+  zero-padding from the generated table tail, and safer short-input handling.
+- QPACK encoder: bounded 256-slot replay cache for repeated static-only field
+  lines (keyed on name, value and Huffman flag) when auto-insert is off and the
+  dynamic table is empty; dynamic-table insert/eviction batches state writes
+  with `vec.set_u32_2` and `vec.fill_u32`; decoder/encoder buffer-reuse paths.
+- QPACK decoder: reusable scratch buffer for Huffman strings in encoder-stream
+  parsing (`dec_huff_owned`) and caller-provided decode body buffer.
+- HTTP/3 connection/stream hot paths: inline same-buffer fast path for complete
+  one-byte-varint DATA/unknown frames, cached DATA continuation wrapper,
+  gap-aware stream record removal that avoids copying pending events, per-
+  connection header decode buffer reuse, `vec.append_u32_6`/`vec.fill_u32`
+  event and record writes, and batched event draining.
+- Benchmark harness reuses caller buffers and fast APIs (`*_into`,
+  `huffman_decode_append`, `h3_recv_stream_fast`, `h3_events_drain`) without
+  changing workloads or iteration counts; peak RSS drops from 37.1 MiB to
+  19.1 MiB.
 - Event records are stored directly in the connection vector (no nested event
   vector handle), with deferred span/kv clearing and single-event accessor fast
   paths; stream lookup uses a 32-bit id cache; DATA/unknown frame payloads use
@@ -39,9 +62,9 @@ Entries are generated from conventional commit subjects.
 - QPACK decoder writes decoded fields directly into the section body buffer and
   uses a 12-bit Huffman peek table with trie fallback instead of the nibble FSA
   hot loop.
-- Benchmark baseline (3×15 rounds, core 0): Stage 1 passes 8/10 workloads and
-  Stage 2 passes 4/10; `qpack_encode_browser` and `data_stream` remain below
-  1.20× and their remaining gaps are documented in
+- Benchmark (3×15 rounds, core 0): Stage 1 passes 10/10 workloads, Stage 2
+  passes 10/10 (up from 8/10 and 4/10), with peak RSS 19.1 MiB vs nghttp3
+  17.8 MiB; callgrind Ir deltas and remaining gaps are documented in
   `docs/BENCHMARKS.md`.
 
 ## [0.1.0] - 2026-12-20

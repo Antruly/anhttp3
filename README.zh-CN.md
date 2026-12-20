@@ -136,6 +136,10 @@ printf 'huff_dec f1e3c2e5f23a6ba0ab90f4ff\n' | build/anhttp3
 `h3_emit_qpack_enc`、`h3_emit_qpack_dec`、`h3_send_frame` 生成待发送字节；
 `h3_emit` 取走通用帧缓冲。`h3_event_*` 访问器给出基于 `h3_event_data` 的头
 span、DATA 切片、SETTINGS key/value 与控制帧 id；`h3_event_pop` 释放 pinned 视图。
+`h3_recv_stream_fast` 是语义等价的包装（对缓存的双向 DATA 续传块走内联快路径，
+其余回退到 `h3_recv_stream_full`）；`h3_event_pop_summary` 弹出一个事件并返回
+类型与头字段数/数据长度摘要；`h3_events_drain` 清空全部事件并返回聚合计数、
+同时 unpin 负载。
 
 ### QPACK 解码器与编码器
 
@@ -166,13 +170,18 @@ span、DATA 切片、SETTINGS key/value 与控制帧 id；`h3_event_pop` 释放 
 
 解码器支持阻塞流：`qp_blocked` 在 `max_blocked` 限额内暂存 section；喂入编码器流
 insert 后调用 `qpack_dec_resume` 即可输出字段。编码器支持显式 insert/duplicate/
-name-reference API 与可选自动插入（`qpack_enc_set_auto_insert`）。
+name-reference API 与可选自动插入（`qpack_enc_set_auto_insert`）。调用方缓冲变体
+`qpack_dec_decode_section_into(..., hb)` 与 `qpack_enc_encode_into(..., out_hb)`
+复用 bytes 句柄，结果的 body/data 为视图（在下次修改该句柄前有效）。关闭自动插入
+且动态表为空时，编码器用有界 256 槽缓存按 `(name, value, huffman flag)` 复用重复
+字段的编码结果。
 
 ### Huffman 与帧辅助
 
 - `huffman_encode(s, off, len) -> string`、
   `huffman_decode(s, off, len) -> buf_result{ok, data}`，以及流式
-  `huffman_encode_append(hb, ...)`、`huffman_decode_append(hb, ...)`。
+  `huffman_encode_append(hb, ...)`、`huffman_decode_append(hb, ...)`（追加到可复用
+  bytes 缓冲；编码器接受精确编码长度或自行计算）。
 - `varint_get(s, off, limit) -> u64_result{status, err, value, pos}`、
   `varint_put(hb, v) -> bool`、`frame_parse(s, off, len) -> h3_frame`、
   `settings_validate(s, off, len, role) -> error code`。
@@ -201,22 +210,22 @@ anhttp3 更快）。
 
 | 负载 | nghttp3 native | anhttp3 native | 倍数 | 第一阶段 (≥1.20×) | 第二阶段 (≥1.30×) |
 | --- | ---: | ---: | ---: | --- | --- |
-| qpack_decode_browser | 2474.9 ns | 1886.0 ns | 1.31× | 通过 | 通过 |
-| qpack_decode_100 | 28355.5 ns | 21894.4 ns | 1.30× | 通过 | 未达 |
-| qpack_encode_browser | 1290.5 ns | 1161.7 ns | 1.11× | 未达 | 未达 |
-| qpack_encode_100 | 17294.2 ns | 11830.4 ns | 1.46× | 通过 | 通过 |
-| huffman_decode | 22130.5 ns | 18145.1 ns | 1.22× | 通过 | 未达 |
-| qpack_blocked_stream | 939.5 ns | 397.0 ns | 2.37× | 通过 | 通过 |
-| qpack_encoder_stream | 10772.8 ns | 8452.4 ns | 1.27× | 通过 | 未达 |
-| frame_parse_stream | 13357.7 ns | 10823.0 ns | 1.23× | 通过 | 未达 |
-| request_stream | 1161.8 ns | 702.8 ns | 1.65× | 通过 | 通过 |
-| data_stream | 12361.5 ns | 11289.0 ns | 1.10× | 未达 | 未达 |
+| qpack_decode_browser | 2420.0 ns | 1438.2 ns | 1.68× | 通过 | 通过 |
+| qpack_decode_100 | 27512.2 ns | 19664.1 ns | 1.40× | 通过 | 通过 |
+| qpack_encode_browser | 1263.2 ns | 446.4 ns | 2.83× | 通过 | 通过 |
+| qpack_encode_100 | 17054.0 ns | 4957.5 ns | 3.44× | 通过 | 通过 |
+| huffman_decode | 21661.8 ns | 13317.4 ns | 1.63× | 通过 | 通过 |
+| qpack_blocked_stream | 924.3 ns | 394.5 ns | 2.34× | 通过 | 通过 |
+| qpack_encoder_stream | 10716.0 ns | 6988.5 ns | 1.53× | 通过 | 通过 |
+| frame_parse_stream | 13067.4 ns | 4636.7 ns | 2.82× | 通过 | 通过 |
+| request_stream | 1134.9 ns | 536.9 ns | 2.11× | 通过 | 通过 |
+| data_stream | 12524.0 ns | 8168.8 ns | 1.53× | 通过 | 通过 |
 
-第一阶段 8/10 通过；第二阶段 4/10 通过。峰值 RSS：nghttp3 17.8 MiB、anhttp3
-37.1 MiB（AnLang 字符串 arena 在进程结束前保留已返回字符串）。`valk` 源码快照
-无法构建，因此不声明 valk 数字。完整表格（含 nghttp3 `-O3` 与 anhttp3
-`--cpu baseline`、min 值、迭代次数、负载说明与瓶颈分析）见
-[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
+第一阶段 10/10 通过；第二阶段 10/10 通过。峰值 RSS：nghttp3 17.8 MiB、anhttp3
+19.1 MiB（较 37.1 MiB 下降：基准复用编解码 bytes 缓冲并复用连接头解码缓冲；
+两侧均包含 16 MiB `data_stream` 帧）。`valk` 源码快照无法构建，因此不声明 valk
+数字。完整表格（含 nghttp3 `-O3` 与 anhttp3 `--cpu baseline`、min 值、迭代次数、
+负载说明、callgrind Ir 与瓶颈分析）见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
 
 ## 当前状态
 
