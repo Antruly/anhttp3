@@ -1,0 +1,240 @@
+<div align="center">
+
+# anhttp3
+
+### 用 AnLang 实现的 sans-IO HTTP/3 帧/流状态机与 QPACK 编解码库
+
+**RFC 9114 帧与流状态机、RFC 9204 QPACK 编解码与 RFC 7541 Huffman 编码 —— 不使用 socket、不做 I/O、不带事件循环。**
+
+[![MIT License](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
+[![CI](https://github.com/Antruly/anhttp3/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/anhttp3/actions/workflows/ci.yml)
+[![AnLang](https://img.shields.io/badge/AnLang-1-22d3ee?style=flat-square)](https://github.com/Antruly/AnLang)
+[![Status](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#当前状态)
+
+[English](README.md) · **简体中文**
+
+[概述](#概述) · [快速开始](#快速开始) · [API](#api) · [合规性](#合规性) · [基准测试](#基准测试) · [文档](#文档)
+
+</div>
+
+> [!NOTE]
+> anhttp3 是编解码库，不是 QUIC 传输层、TLS 栈、服务器或事件循环。调用方按流
+> 喂入字节与控制流数据，得到事件、解码后的头字段 span 或待发送的帧字节。实现只
+> 使用 AnLang 与工具链/标准 Core 原语。
+
+## 概述
+
+anhttp3 用一个小型、无第三方依赖的 AnLang 代码库实现 HTTP/3 与 QPACK 线协议层：
+
+- **HTTP/3 帧与流（RFC 9114）**：QUIC 变长整数；DATA、HEADERS、CANCEL_PUSH、
+  SETTINGS、PUSH_PROMISE、GOAWAY、MAX_PUSH_ID 及未知帧处理；单向流类型
+  （control、push、QPACK encoder、QPACK decoder、忽略）；请求/响应消息状态机；
+  1xx/204/304/HEAD/CONNECT 与 content-length 规则；SETTINGS、GOAWAY、push 控制帧
+  校验及 HTTP/3 错误码分类。
+- **完整 QPACK（RFC 9204）**：99 项静态表；FIFO 动态表（容量、淘汰、pin、
+  Duplicate）；全部字段行表示；Required Insert Count / Delta Base 运算；阻塞流状态
+  机与恢复/取消；编码器流/解码器流指令、section acknowledgement 与 insert count
+  increment。
+- **Huffman（RFC 7541 Appendix B）**：严格校验 EOS 与填充位；生成合并 code/len
+  表；12-bit peek 解码表 + trie 兜底；编码通过占位前缀原地回填，去掉长度预扫描。
+- **sans-IO 与零拷贝取向**：头名字段以 4 × `u32` 偏移/长度写入调用方可复用的
+  `std.vec`；DATA 与 header 事件负载使用 pinned `str.slice` 视图；发送帧以字节串
+  返回。
+- **对齐 nghttp3 语义**：与 nghttp3 1.21.0-DEV 在内存内对拍：C oracle 覆盖 3006 条
+  生成/变异语料，编码器交叉解码 123 例 / 1476 次检查，split-invariance 3771 个
+  变体。少量白名单差异见 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) 与
+  `tests/compliance.py`。
+- **基准对比 nghttp3**：4 列交替基准（nghttp3 `-O3` 与 `-O3 -march=native`、
+  anhttp3 `--cpu native` 与 `--cpu baseline`），10 个负载，详见
+  [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
+
+## 快速开始
+
+要求：AnLang 工具链（`anlangc` + 标准库）、`clang`、GNU Make 与 Python 3（测试
+脚本）。Makefile 默认使用工作区快照，可覆盖：
+
+```sh
+make check                 # 静态检查源码与测试
+make build                 # 构建 build/anhttp3、build/anhttp3_conn 与测试二进制
+./tests/run_tests.sh       # AnLang 测试、nghttp3 差分、编码器差分、split
+make diff-test             # 只跑 nghttp3 oracle 差分
+make split-test            # 只跑 split-invariance
+make build-bench           # 构建 nghttp3 (-O3/native) 与 anhttp3 (native/baseline)
+make bench                 # 交替基准（默认 3 x 15 轮）
+```
+
+可覆盖变量：
+
+```make
+ANLANGC ?= /home/zwy/projects/http3-refs/toolchain/anlangc
+ANLANG_STD ?= /home/zwy/projects/http3-refs/toolchain/std
+CC ?= clang
+CPU ?= native
+NGHTTP3_DIR ?= /home/zwy/projects/http3-refs/nghttp3
+```
+
+差分 oracle 需要单独构建的 `libnghttp3.a`；缺失时 `make oracle` 与需要 oracle 的
+差分套件会跳过，AnLang 测试与 split-invariance 仍会运行。`valk` 在工作区快照中
+只有源码（没有编译器与构建系统），仅作为设计参考，未构建 valk 基准。
+
+测试 CLI（`build/anhttp3`）从 stdin 读取逐行命令，例如：
+
+```sh
+printf 'huff_dec f1e3c2e5f23a6ba0ab90f4ff\n' | build/anhttp3
+# OK 7777772e6578616d706c652e636f6d
+```
+
+## API
+
+源码位于 [`src/`](src)：
+
+| 模块 | 职责 |
+| --- | --- |
+| `model.anl` | 结果结构（`qpack_result`、`encode_result`、`h3_recv_result`、`h3_frame` 等）、错误码、常量与小工具 |
+| `util.anl` | hex 编解码 |
+| `huffman.anl` | RFC 7541 Huffman 编解码/追加 |
+| `tables.anl` | 生成的静态表、哈希槽与 Huffman 表 |
+| `frame.anl` | QUIC varint、HTTP/3 帧解析与 SETTINGS 校验 |
+| `qpack_common.anl` | 静态/动态表辅助、前缀整数、字节队列 |
+| `qpack_dec.anl` | QPACK 解码器、编码器流解析、阻塞流 |
+| `qpack_enc.anl` | QPACK 编码器、编码器流指令、解码器流解析 |
+| `http.anl` | HTTP/3 头/trailer 字段校验 |
+| `stream.anl` | 每流消息状态与缓冲 |
+| `conn.anl` | 连接状态机、事件队列、发送构造 |
+| `api.anl` | 薄封装（`h3_conn_open`、成对句柄辅助） |
+| `main.anl` | 行命令测试/判定 CLI |
+
+### HTTP/3 连接
+
+```anl
+(import "model.anl" (only role_server rx_ok ev_data))
+(import "conn.anl"
+  (only h3_conn_new h3_conn_free h3_recv_stream_full
+        h3_event_count h3_event_type h3_event_pop h3_event_data))
+
+(let c (call h3_conn_new (call role_server) (const u64 4096) (const u64 100)
+          (const u64 18446744073709551615)))
+(let r (call h3_recv_stream_full c (const u64 0) frame_bytes (const u64 0)
+          (str.len frame_bytes) (const bool false)))
+;; r.status: rx_ok / rx_conn_error / rx_stream_error；r.err 为 HTTP/3 错误码
+(let n (call h3_event_count c))
+(while (gt n (const u64 0))
+  (do
+    (let t (call h3_event_type c (const u64 0)))
+    ;; 1=headers, 2=data, 3=settings, 4=goaway, ...
+    (if (eq t (call ev_data))
+      (do (println (str.len (call h3_event_data c (const u64 0)))))
+      (do))
+    (call h3_event_pop c)
+    (set n (sub n (const u64 1)))))
+(call h3_conn_free c)
+```
+
+`h3_recv_stream_full(c, stream_id, data, off, len, fin)` 首次见到流时创建流记录，
+解析单向流类型或 HTTP/3 帧并入队事件。`h3_emit_settings`、`h3_emit_headers`、
+`h3_emit_data`、`h3_emit_goaway`、`h3_emit_max_push_id`、`h3_emit_cancel_push`、
+`h3_emit_qpack_enc`、`h3_emit_qpack_dec`、`h3_send_frame` 生成待发送字节；
+`h3_emit` 取走通用帧缓冲。`h3_event_*` 访问器给出基于 `h3_event_data` 的头
+span、DATA 切片、SETTINGS key/value 与控制帧 id；`h3_event_pop` 释放 pinned 视图。
+
+### QPACK 解码器与编码器
+
+```anl
+(import "qpack_dec.anl"
+  (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
+        qpack_dec_decode_section qpack_dec_resume qpack_dec_decoder_stream))
+(import "qpack_enc.anl"
+  (only qpack_enc_new qpack_enc_free qpack_enc_encode
+        qpack_enc_encoder_stream qpack_enc_recv_decoder_stream
+        qpack_enc_set_huffman qpack_enc_set_auto_insert))
+
+(let dec (call qpack_dec_new (const u64 4096) (const u64 100)))
+(call qpack_dec_recv_encoder_stream dec enc_bytes (const u64 0) (str.len enc_bytes))
+(let spans (vec.new_u32 (const u64 64)))  ; 每字段 4 个 u32：name off/len, value off/len
+(let dres (call qpack_dec_decode_section dec (const u64 0) block spans))
+;; dres.status: qp_ok / qp_blocked / qp_err；dres.body 为拼接后的字节
+(let acks (call qpack_dec_decoder_stream dec))
+(call qpack_dec_free dec)
+
+(let enc (call qpack_enc_new (const u64 4096) (const u64 100)))
+(call qpack_enc_set_huffman enc (const bool true))
+(let eres (call qpack_enc_encode enc (const u64 0) body spans))
+;; eres.ok / eres.data；用 qpack_enc_encoder_stream 取编码器流字节
+(let encstream (call qpack_enc_encoder_stream enc))
+(call qpack_enc_free enc)
+```
+
+解码器支持阻塞流：`qp_blocked` 在 `max_blocked` 限额内暂存 section；喂入编码器流
+insert 后调用 `qpack_dec_resume` 即可输出字段。编码器支持显式 insert/duplicate/
+name-reference API 与可选自动插入（`qpack_enc_set_auto_insert`）。
+
+### Huffman 与帧辅助
+
+- `huffman_encode(s, off, len) -> string`、
+  `huffman_decode(s, off, len) -> buf_result{ok, data}`，以及流式
+  `huffman_encode_append(hb, ...)`、`huffman_decode_append(hb, ...)`。
+- `varint_get(s, off, limit) -> u64_result{status, err, value, pos}`、
+  `varint_put(hb, v) -> bool`、`frame_parse(s, off, len) -> h3_frame`、
+  `settings_validate(s, off, len, role) -> error code`。
+
+## 合规性
+
+功能语义对齐 **nghttp3 1.21.0-DEV** 与 RFC 9114 / RFC 9204 严格规则。最新本地结果：
+
+- AnLang 测试：`qpack_test`、`frame_test`、`conn_test`、`ctest`、`qtest` 全部
+  通过；包含 RFC 9204 Appendix B.1–B.5 逐字节示例。
+- 对 nghttp3 oracle 差分：**3006 条**（2121 QPACK + 885 连接），**328 处差异**
+  全部归入 `docs/COMPLIANCE.md` 记录的白名单（317 致命错误复用码、8 不完整
+  SETTINGS 校验时机、3 push 控制帧 oracle 能力差异），**0 未分类**。
+- 编码器交叉解码：**123 例 / 1476 次检查，0 失败**。
+- Split-invariance：**3771 个变体**（2098 QPACK、1638 连接、35 阻塞），**0 失败**。
+- 模糊/恶意输入包含在生成语料中（坏 Huffman、EOS、填充、坏 RIC/Base、越界静态/
+  动态索引、容量越界、重复 SETTINGS、截断帧等）。
+
+白名单理由、RFC 引用与覆盖细节见 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md)。
+
+## 基准测试
+
+4 列交替基准（`ROUNDS=15`、`REPEATS=3`、`taskset -c 0`），中位 ns/操作（完整报告
+含 min）。倍数 = `nghttp3 -O3 -march=native / anhttp3 --cpu native`（>1 表示
+anhttp3 更快）。
+
+| 负载 | nghttp3 native | anhttp3 native | 倍数 | 第一阶段 (≥1.20×) | 第二阶段 (≥1.30×) |
+| --- | ---: | ---: | ---: | --- | --- |
+| qpack_decode_browser | 2474.9 ns | 1886.0 ns | 1.31× | 通过 | 通过 |
+| qpack_decode_100 | 28355.5 ns | 21894.4 ns | 1.30× | 通过 | 未达 |
+| qpack_encode_browser | 1290.5 ns | 1161.7 ns | 1.11× | 未达 | 未达 |
+| qpack_encode_100 | 17294.2 ns | 11830.4 ns | 1.46× | 通过 | 通过 |
+| huffman_decode | 22130.5 ns | 18145.1 ns | 1.22× | 通过 | 未达 |
+| qpack_blocked_stream | 939.5 ns | 397.0 ns | 2.37× | 通过 | 通过 |
+| qpack_encoder_stream | 10772.8 ns | 8452.4 ns | 1.27× | 通过 | 未达 |
+| frame_parse_stream | 13357.7 ns | 10823.0 ns | 1.23× | 通过 | 未达 |
+| request_stream | 1161.8 ns | 702.8 ns | 1.65× | 通过 | 通过 |
+| data_stream | 12361.5 ns | 11289.0 ns | 1.10× | 未达 | 未达 |
+
+第一阶段 8/10 通过；第二阶段 4/10 通过。峰值 RSS：nghttp3 17.8 MiB、anhttp3
+37.1 MiB（AnLang 字符串 arena 在进程结束前保留已返回字符串）。`valk` 源码快照
+无法构建，因此不声明 valk 数字。完整表格（含 nghttp3 `-O3` 与 anhttp3
+`--cpu baseline`、min 值、迭代次数、负载说明与瓶颈分析）见
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
+
+## 当前状态
+
+anhttp3 处于 pre-1.0 积极开发阶段，面向上述 AnLang 工具链的 Linux x86_64 环境；
+编解码库为 sans-IO，除 AnLang 运行时/libc 外无运行时依赖。
+
+## 文档
+
+- [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) —— RFC 向量、nghttp3 差分协议、白名单
+  分类与参考实现设计说明。
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) —— 环境、负载、测量协议、完整结果、
+  RSS 与瓶颈说明。
+- [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、
+  [`AGENTS.md`](AGENTS.md)、[`SECURITY.md`](SECURITY.md)、
+  [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)、
+  [`DISCLAIMER.md`](DISCLAIMER.md)、[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)、
+  [`CHANGELOG.md`](CHANGELOG.md)。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 zhuweiye。

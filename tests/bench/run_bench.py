@@ -142,8 +142,8 @@ def main():
     print("Peak RSS (MiB, median over runs): " + ", ".join(
         "%s=%.1f" % (k, statistics.median(rss[k])) for k in tool_names if rss[k]))
     print()
-    print("data_stream throughput (MiB/s, median): " + ", ".join(
-        "%s=%.0f" % (k, DATA_BYTES / row_median(samples, k, "data_stream"))
+    print("data_stream dispatch rate (GB/s = bytes/ns, median): " + ", ".join(
+        "%s=%.3f" % (k, DATA_BYTES / row_median(samples, k, "data_stream"))
         for k in tool_names))
     print()
     # stage pass summary

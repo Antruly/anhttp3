@@ -29,6 +29,8 @@ check:
 	$(ANLANGC) check tests/qpack_test.anl
 	$(ANLANGC) check tests/frame_test.anl
 	$(ANLANGC) check tests/conn_test.anl
+	$(ANLANGC) check tests/ctest.anl
+	$(ANLANGC) check tests/qtest.anl
 	$(ANLANGC) check tests/bench/bench_anhttp3.anl
 
 build: prepare

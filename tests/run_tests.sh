@@ -12,9 +12,15 @@ for t in qpack_test frame_test conn_test ctest qtest; do
   timeout 20 "./build/$t"
 done
 
-echo "== diff_test"
-timeout 120 python3 tests/diff_test.py
-echo "== encoder_diff_test"
-timeout 120 python3 tests/encoder_diff_test.py
+if [ -x build/h3_oracle ]; then
+  echo "== diff_test"
+  timeout 120 python3 tests/diff_test.py
+  echo "== encoder_diff_test"
+  timeout 120 python3 tests/encoder_diff_test.py
+else
+  echo "diff_test: skipped (build/h3_oracle unavailable)"
+  echo "encoder_diff_test: skipped (build/h3_oracle unavailable)"
+fi
+
 echo "== split_test"
 timeout 180 python3 tests/split_test.py
