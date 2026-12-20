@@ -9,7 +9,8 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
-- Reusable-buffer and fast-path APIs: `qpack_dec_decode_section_into`,
+- Reusable-buffer and fast-path APIs: `qpack_dec_resume_into`,
+  `qpack_dec_decode_section_into`,
   `qpack_enc_encode_into`, `h3_recv_stream_fast` (semantics-preserving fast
   wrapper with fallback), `h3_event_pop_summary`, and `h3_events_drain` with
   `h3_drain_stats`; tests cover buffer reuse, encoder cache invalidation and
@@ -33,24 +34,31 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
-- Huffman codec: 64-bit bit accumulators with batched `bytes.store_u64_le`
-  output, redesigned 12-bit decode table (kind/bit-count in high bits),
-  zero-padding from the generated table tail, and safer short-input handling.
+- Huffman codec: 64-bit bit accumulators with batched output through
+  `bytes.set_len` + unchecked 8-byte stores, 14-bit little-endian decode peek
+  table (kind/bit-count/payload in each u32) with trie fallback, unchecked
+  input/table loads after bounds checks, and no per-call scratch strings.
 - QPACK encoder: bounded 256-slot replay cache for repeated static-only field
   lines (keyed on name, value and Huffman flag) when auto-insert is off and the
   dynamic table is empty; dynamic-table insert/eviction batches state writes
   with `vec.set_u32_2` and `vec.fill_u32`; decoder/encoder buffer-reuse paths.
-- QPACK decoder: reusable scratch buffer for Huffman strings in encoder-stream
-  parsing (`dec_huff_owned`) and caller-provided decode body buffer.
-- HTTP/3 connection/stream hot paths: inline same-buffer fast path for complete
-  one-byte-varint DATA/unknown frames, cached DATA continuation wrapper,
-  gap-aware stream record removal that avoids copying pending events, per-
-  connection header decode buffer reuse, `vec.append_u32_6`/`vec.fill_u32`
-  event and record writes, and batched event draining.
+- QPACK decoder: owned Huffman buffers pooled/freed on eviction or decoder free,
+  10-word dynamic-table entries with compact state layout, lazy/released
+  pending and decoder-stream queues, a 1-byte static slice fast path and
+  cached multi-byte outputs, caller-provided decode/resume buffers, and
+  unchecked state accessors wrapped in `model.st_*`.
+- HTTP/3 connection/stream hot paths: compact 8-word event records, inline
+  DATA-event scratch storage and unchecked 4-word event appends, direct
+  processing of complete frame payloads without per-stream staging buffers,
+  stream-buffer handle reuse/free on removal, cached DATA continuation fast
+  path with `str.slice_unchecked`, gap-aware stream records, per-connection
+  header buffer reuse, and single-event accessor/drain fast paths.
 - Benchmark harness reuses caller buffers and fast APIs (`*_into`,
-  `huffman_decode_append`, `h3_recv_stream_fast`, `h3_events_drain`) without
-  changing workloads or iteration counts; peak RSS drops from 37.1 MiB to
-  19.1 MiB.
+  `huffman_decode_append`, `h3_recv_stream_fast`, `h3_events_drain`,
+  `qpack_dec_resume_into`), builds the DATA frame with `bytes.set_len` +
+  `bytes.xor_pattern` at exact size, and inlines the drain wrapper without
+  changing workloads or iteration counts; peak RSS drops from 19.1 MiB to
+  17.7 MiB (nghttp3 17.8 MiB).
 - Event records are stored directly in the connection vector (no nested event
   vector handle), with deferred span/kv clearing and single-event accessor fast
   paths; stream lookup uses a 32-bit id cache; DATA/unknown frame payloads use
@@ -62,10 +70,10 @@ Entries are generated from conventional commit subjects.
 - QPACK decoder writes decoded fields directly into the section body buffer and
   uses a 12-bit Huffman peek table with trie fallback instead of the nibble FSA
   hot loop.
-- Benchmark (3×15 rounds, core 0): Stage 1 passes 10/10 workloads, Stage 2
-  passes 10/10 (up from 8/10 and 4/10), with peak RSS 19.1 MiB vs nghttp3
-  17.8 MiB; callgrind Ir deltas and remaining gaps are documented in
-  `docs/BENCHMARKS.md`.
+- Benchmark (3×15 rounds, core 0): Stage 1 and Stage 2 pass 10/10 workloads
+  (fourth round: `qpack_decode_100` 1.77x, `qpack_encoder_stream` 1.88x,
+  `data_stream` 2.02x), with peak RSS 17.7 MiB vs nghttp3 17.8 MiB; callgrind Ir
+  deltas and remaining gaps are documented in `docs/BENCHMARKS.md`.
 
 ## [0.1.0] - 2026-12-20
 

@@ -46,9 +46,9 @@ fails `tests/diff_test.py`.
   PUSH_PROMISE, unknown frame types, connection-versus-stream error codes, and
   blocked-stream out-of-order resumption.
 - **Huffman codec** ([`src/huffman.anl`](../src/huffman.anl)): a generated
-  12-bit peek table with binary-trie fallback for long codes, strict EOS and
-  padding validation, and batched bit-packing output. The encoder uses packed
-  code/length entries and in-place prefix fixing.
+  14-bit little-endian peek table with binary-trie fallback for long codes,
+  strict EOS and padding validation, and batched bit-packing output. The
+  encoder uses packed code/length entries and in-place prefix fixing.
 - **Reference vectors and differential corpus**
   ([`tests/corpus.py`](../tests/corpus.py)): deterministic generated and mutated
   QPACK decoder/encoder-stream/decoder-stream cases, HTTP/3 stream/frame cases
@@ -202,8 +202,8 @@ No other differences were observed; unexpected differences fail `diff_test.py`.
 - **nghttp3**: frame dispatch state machines, QPACK dynamic-table entry layout
   (name/value/pinned buffers, insert-count / known-received accounting), and the
   Huffman decode FSA/encoder tables are the functional oracle. anhttp3 replaces
-  the hot Huffman decode loop with a 12-bit root table over the same canonical
-  code tree and a trie fallback so long non-ASCII codes remain exact.
+  the hot Huffman decode loop with a 14-bit little-endian root table over the same
+  canonical code tree and a trie fallback so long non-ASCII codes remain exact.
 - **valk** (`tests/src/http3.valk`, `lib/src/http/h3-{frame,client,server}.valk`):
   reviewed for framing/varint fast paths, stream-type handling, bounded SETTINGS
   validation (entry count cap), and QPACK integration in its client/server.
