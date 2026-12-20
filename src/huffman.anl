@@ -6,11 +6,11 @@
 
   ;; RFC 7541 Appendix B Huffman coding used by QPACK (RFC 9204 section 4.1.2).
   ;;
-  ;; Encoder table: 257 little-endian u32 codes aligned to bit 31, plus a
-  ;; parallel length table.  Decoder: 257 x 16 nibble FSA, 4 bytes per entry
-  ;; (fstate u16, flags u8, sym u8).  Flag bit 0 = accepting end state, bit 1
-  ;; = emit symbol.  Batched stores write 4 output bytes at a time through
-  ;; bytes.store_u64_le, after extending the destination buffer with zero_pad.
+  ;; Encoder table: 257 little-endian u64 code/length entries (huff_pack).
+  ;; Decoder: 14-bit peek table (huff_root) with payload/kind/bit-count packed
+  ;; per u32 entry and binary trie fallback.  The destination is extended with
+  ;; bytes.set_len and output is flushed in little-endian chunks via
+  ;; bytes.store_u64_le_unchecked (the padded window leaves 16 bytes slack).
 
   (fn huff_bswap32
     (inline)
@@ -72,7 +72,7 @@
       (do
         (let rem (sub need have))
         (let piece (select (lt rem zlen) rem zlen))
-        (let aok (bytes.append_range hb zsrc (const u64 16384) (add (const u64 16384) piece)))
+        (let aok (bytes.append_range hb zsrc (const u64 65536) (add (const u64 65536) piece)))
         (if aok
           (do (set have (add have piece)))
           (do (set zeok (const bool false))))))
@@ -84,12 +84,12 @@
     (let opos (const u64 0))
     (while (le (add i (const u64 4)) len)
       (do
-        (let wv (cast wrap u64 (str.load_u32_le s (add off i))))
+        (let wv (cast wrap u64 (str.load_u32_le_unchecked s (add off i))))
         (let b0 (band wv (const u64 255)))
         (let b1 (band (shr wv (const u64 8)) (const u64 255)))
         (let b2 (band (shr wv (const u64 16)) (const u64 255)))
         (let b3 (shr wv (const u64 24)))
-        (let e0 (cast wrap u64 (str.load_u64_le pack (shl b0 (const u64 3)))))
+        (let e0 (cast wrap u64 (str.load_u64_le_unchecked pack (shl b0 (const u64 3)))))
         (let nb0 (shr e0 (const u64 32)))
         (set bits (bor (shl bits nb0) (band e0 (const u64 4294967295))))
         (set nbits (add nbits nb0))
@@ -97,12 +97,12 @@
           (do
             (let sh0 (sub nbits (const u64 32)))
             (let bw0 (call huff_bswap32 (cast wrap u32 (band (shr bits sh0) (const u64 4294967295)))))
-            (let st0 (bytes.store_u64_le hb (add start opos) (cast wrap u64 bw0)))
+            (let st0 (bytes.store_u64_le_unchecked hb (add start opos) (cast wrap u64 bw0)))
             (drop st0)
             (set opos (add opos (const u64 4)))
             (set nbits sh0))
           (do))
-        (let e1 (cast wrap u64 (str.load_u64_le pack (shl b1 (const u64 3)))))
+        (let e1 (cast wrap u64 (str.load_u64_le_unchecked pack (shl b1 (const u64 3)))))
         (let nb1 (shr e1 (const u64 32)))
         (set bits (bor (shl bits nb1) (band e1 (const u64 4294967295))))
         (set nbits (add nbits nb1))
@@ -110,12 +110,12 @@
           (do
             (let sh1 (sub nbits (const u64 32)))
             (let bw1 (call huff_bswap32 (cast wrap u32 (band (shr bits sh1) (const u64 4294967295)))))
-            (let st1 (bytes.store_u64_le hb (add start opos) (cast wrap u64 bw1)))
+            (let st1 (bytes.store_u64_le_unchecked hb (add start opos) (cast wrap u64 bw1)))
             (drop st1)
             (set opos (add opos (const u64 4)))
             (set nbits sh1))
           (do))
-        (let e2 (cast wrap u64 (str.load_u64_le pack (shl b2 (const u64 3)))))
+        (let e2 (cast wrap u64 (str.load_u64_le_unchecked pack (shl b2 (const u64 3)))))
         (let nb2 (shr e2 (const u64 32)))
         (set bits (bor (shl bits nb2) (band e2 (const u64 4294967295))))
         (set nbits (add nbits nb2))
@@ -123,12 +123,12 @@
           (do
             (let sh2 (sub nbits (const u64 32)))
             (let bw2 (call huff_bswap32 (cast wrap u32 (band (shr bits sh2) (const u64 4294967295)))))
-            (let st2 (bytes.store_u64_le hb (add start opos) (cast wrap u64 bw2)))
+            (let st2 (bytes.store_u64_le_unchecked hb (add start opos) (cast wrap u64 bw2)))
             (drop st2)
             (set opos (add opos (const u64 4)))
             (set nbits sh2))
           (do))
-        (let e3 (cast wrap u64 (str.load_u64_le pack (shl b3 (const u64 3)))))
+        (let e3 (cast wrap u64 (str.load_u64_le_unchecked pack (shl b3 (const u64 3)))))
         (let nb3 (shr e3 (const u64 32)))
         (set bits (bor (shl bits nb3) (band e3 (const u64 4294967295))))
         (set nbits (add nbits nb3))
@@ -136,7 +136,7 @@
           (do
             (let sh3 (sub nbits (const u64 32)))
             (let bw3 (call huff_bswap32 (cast wrap u32 (band (shr bits sh3) (const u64 4294967295)))))
-            (let st3 (bytes.store_u64_le hb (add start opos) (cast wrap u64 bw3)))
+            (let st3 (bytes.store_u64_le_unchecked hb (add start opos) (cast wrap u64 bw3)))
             (drop st3)
             (set opos (add opos (const u64 4)))
             (set nbits sh3))
@@ -144,8 +144,8 @@
         (set i (add i (const u64 4)))))
     (while (lt i len)
       (do
-        (let bt (cast wrap u64 (str.byte_at s (add off i))))
-        (let et (cast wrap u64 (str.load_u64_le pack (shl bt (const u64 3)))))
+        (let bt (cast wrap u64 (str.byte_at_unchecked s (add off i))))
+        (let et (cast wrap u64 (str.load_u64_le_unchecked pack (shl bt (const u64 3)))))
         (let nbt (shr et (const u64 32)))
         (set bits (bor (shl bits nbt) (band et (const u64 4294967295))))
         (set nbits (add nbits nbt))
@@ -153,7 +153,7 @@
           (do
             (let sht (sub nbits (const u64 32)))
             (let bwt (call huff_bswap32 (cast wrap u32 (band (shr bits sht) (const u64 4294967295)))))
-            (let stt (bytes.store_u64_le hb (add start opos) (cast wrap u64 bwt)))
+            (let stt (bytes.store_u64_le_unchecked hb (add start opos) (cast wrap u64 bwt)))
             (drop stt)
             (set opos (add opos (const u64 4)))
             (set nbits sht))
@@ -169,7 +169,7 @@
         (let rbytes (shr (add nbits (const u64 7)) (const u64 3)))
         (let lsh (shl (sub (const u64 4) rbytes) (const u64 3)))
         (let bwtail (call huff_bswap32 (cast wrap u32 (shl padded lsh))))
-        (let sttail (bytes.store_u64_le hb (add start opos) (cast wrap u64 bwtail)))
+        (let sttail (bytes.store_u64_le_unchecked hb (add start opos) (cast wrap u64 bwtail)))
         (drop sttail)
         (set opos (add opos rbytes)))
       (do))
@@ -197,58 +197,58 @@
     (if (le hb (const i64 0)) (do (return (const bool false))) (do))
     (if (eq len (const u64 0)) (do (return (const bool true))) (do))
     (let tbl (call huff_root))
-    (let trie (call huff_trie))
     (let start (bytes.len hb))
+    (let src (str.slice s off len))
     ;; Each Huffman symbol consumes at least 5 bits, so decoded bytes <=
-    ;; floor(len * 8 / 5) <= floor(len * 13 / 8).  Extend with zero_pad
-    ;; (stored after the root table) plus slack for 8-byte stores.
+    ;; floor(len * 8 / 5) <= floor(len * 13 / 8).  Extend the destination to
+    ;; the padded output window in one set_len (memset), then flush output
+    ;; with little-endian bytes.store_u32_le; truncate to the real length.
     (let maxout (add (shr (mul len (const u64 13)) (const u64 3)) (const u64 16)))
-    (let have (const u64 0))
-    (let zeok (const bool true))
-    (while (and zeok (lt have maxout))
+    (let zlen (add start maxout))
+    (let zok (bytes.set_len hb zlen))
+    (if (not zok)
       (do
-        (let remd (sub maxout have))
-        (let pieced (select (lt remd (const u64 1024)) remd (const u64 1024)))
-        (let aokd (bytes.append_range hb tbl (const u64 16384) (add (const u64 16384) pieced)))
-        (if aokd
-          (do (set have (add have pieced)))
-          (do (set zeok (const bool false))))))
-    (if (not zeok) (do (return (const bool false))) (do))
+        (let rv (bytes.reserve hb zlen))
+        (if (not rv) (do (return (const bool false))) (do))
+        (let zok2 (bytes.set_len hb zlen))
+        (if (not zok2) (do (return (const bool false))) (do)))
+      (do))
     (let ipos (const u64 0))
     (let bitbuf (const u64 0))
     (let nbits (const u64 0))
-    (let opos (const u64 0))
+    (let opos start)
     (let obuf (const u64 0))
     (let nout (const u64 0))
     (let running (const bool true))
     (while running
       (do
-        (while (and (lt nbits (const u64 12)) (lt ipos len))
+        (while (and (lt nbits (const u64 14)) (lt ipos len))
           (do
             (if (le (add ipos (const u64 4)) len)
               (do
-                (let w (cast wrap u64 (call huff_bswap32 (cast wrap u32 (str.load_u32_le s (add off ipos))))))
+                (let w (cast wrap u64 (call huff_bswap32 (cast wrap u32 (str.load_u32_le_unchecked src ipos)))))
                 (set bitbuf (bor bitbuf (shl w (sub (const u64 32) nbits))))
                 (set nbits (add nbits (const u64 32)))
                 (set ipos (add ipos (const u64 4))))
               (do
-                (let rb (cast wrap u64 (str.byte_at s (add off ipos))))
+                (let rb (cast wrap u64 (str.byte_at_unchecked src ipos)))
                 (set bitbuf (bor bitbuf (shl rb (sub (const u64 56) nbits))))
                 (set nbits (add nbits (const u64 8)))
                 (set ipos (add ipos (const u64 1)))))))
-        (if (and (eq ipos len) (lt nbits (const u64 12)))
+        (if (and (eq ipos len) (lt nbits (const u64 14)))
           (do (set running (const bool false)))
           (do
-            (while (ge nbits (const u64 12))
+            (while (ge nbits (const u64 14))
               (do
-                (let peek (cast wrap u64 (shr bitbuf (const u64 52))))
-                (let e (cast wrap u64 (str.load_u32_le tbl (shl peek (const u64 2)))))
+                (let peek (cast wrap u64 (shr bitbuf (const u64 50))))
+                (let e (cast wrap u64 (str.load_u32_le_unchecked tbl (shl peek (const u64 2)))))
                 (let k (band (shr e (const u64 25)) (const u64 31)))
                 (let kind (shr e (const u64 30)))
                 (if (eq kind (const u64 3))
                   (do
-                    (set bitbuf (shl bitbuf (const u64 12)))
-                    (set nbits (sub nbits (const u64 12)))
+                    (let trie (call huff_trie))
+                    (set bitbuf (shl bitbuf (const u64 14)))
+                    (set nbits (sub nbits (const u64 14)))
                     (let node (band e (const u64 65535)))
                     (let found (const bool false))
                     (while (not found)
@@ -257,14 +257,14 @@
                           (do
                             (if (le (add ipos (const u64 4)) len)
                               (do
-                                (let lw (cast wrap u64 (call huff_bswap32 (cast wrap u32 (str.load_u32_le s (add off ipos))))))
+                                (let lw (cast wrap u64 (call huff_bswap32 (cast wrap u32 (str.load_u32_le_unchecked src ipos)))))
                                 (set bitbuf (shl lw (const u64 32)))
                                 (set nbits (const u64 32))
                                 (set ipos (add ipos (const u64 4))))
                               (do
                                 (if (lt ipos len)
                                   (do
-                                    (let lb (cast wrap u64 (str.byte_at s (add off ipos))))
+                                    (let lb (cast wrap u64 (str.byte_at_unchecked src ipos)))
                                     (set bitbuf (shl lb (const u64 56)))
                                     (set nbits (const u64 8))
                                     (set ipos (add ipos (const u64 1))))
@@ -276,7 +276,7 @@
                         (let bit (shr bitbuf (const u64 63)))
                         (set bitbuf (shl bitbuf (const u64 1)))
                         (set nbits (sub nbits (const u64 1)))
-                        (let te (cast wrap u64 (str.load_u32_le trie (shl node (const u64 2)))))
+                        (let te (cast wrap u64 (str.load_u32_le_unchecked trie (shl node (const u64 2)))))
                         (let child (select (eq bit (const u64 0))
                                      (band te (const u64 65535)) (shr te (const u64 16))))
                         (if (ne (band child (const u64 32768)) (const u64 0))
@@ -302,21 +302,16 @@
                   (do))
                 (set bitbuf (shl bitbuf k))
                 (set nbits (sub nbits k))
-                (let oshift (shl kind (const u64 3)))
-                (let omask (sub (shl (const u64 1) oshift) (const u64 1)))
-                (set obuf (bor (shl obuf oshift) (band e omask)))
+                (let osh (shl nout (const u64 3)))
+                (set obuf (bor obuf (shl (band e (const u64 65535)) osh)))
                 (set nout (add nout kind))
                 (if (ge nout (const u64 4))
                   (do
-                    (let fsh (shl (sub nout (const u64 4)) (const u64 3)))
-                    (let bw (call huff_bswap32 (cast wrap u32 (shr obuf fsh))))
-                    (let st (bytes.store_u64_le hb (add start opos) (cast wrap u64 bw)))
-                    (drop st)
+                    (let fs (bytes.store_u64_le_unchecked hb opos (cast wrap u64 (cast wrap u32 obuf))))
+                    (drop fs)
                     (set opos (add opos (const u64 4)))
-                    (set nout (sub nout (const u64 4)))
-                    (let msh (shl nout (const u64 3)))
-                    (let mmask (sub (shl (const u64 1) msh) (const u64 1)))
-                    (set obuf (band obuf mmask)))
+                    (set obuf (shr obuf (const u64 32)))
+                    (set nout (sub nout (const u64 4))))
                   (do))))))
         ))
     (let tailing (const bool true))
@@ -326,31 +321,26 @@
         (if (eq nbits (const u64 0))
           (do (set tailing (const bool false)))
           (do
-            (let padbits (sub (const u64 12) nbits))
+            (let padbits (sub (const u64 14) nbits))
             (let pmask (sub (shl (const u64 1) padbits) (const u64 1)))
-            (let peek2 (bor (shr bitbuf (const u64 52)) pmask))
-            (let e2 (cast wrap u64 (str.load_u32_le tbl (shl peek2 (const u64 2)))))
+            (let peek2 (bor (shr bitbuf (const u64 50)) pmask))
+            (let e2 (cast wrap u64 (str.load_u32_le_unchecked tbl (shl peek2 (const u64 2)))))
             (let k2 (band (shr e2 (const u64 25)) (const u64 31)))
             (let kind2 (shr e2 (const u64 30)))
             (if (and (or (eq kind2 (const u64 1)) (eq kind2 (const u64 2))) (le k2 nbits))
               (do
                 (set bitbuf (shl bitbuf k2))
                 (set nbits (sub nbits k2))
-                (let oshift2 (shl kind2 (const u64 3)))
-                (let omask2 (sub (shl (const u64 1) oshift2) (const u64 1)))
-                (set obuf (bor (shl obuf oshift2) (band e2 omask2)))
+                (let osh2 (shl nout (const u64 3)))
+                (set obuf (bor obuf (shl (band e2 (const u64 65535)) osh2)))
                 (set nout (add nout kind2))
                 (if (ge nout (const u64 4))
                   (do
-                    (let fsh2 (shl (sub nout (const u64 4)) (const u64 3)))
-                    (let bw2 (call huff_bswap32 (cast wrap u32 (shr obuf fsh2))))
-                    (let st2 (bytes.store_u64_le hb (add start opos) (cast wrap u64 bw2)))
-                    (drop st2)
+                    (let fs2 (bytes.store_u64_le_unchecked hb opos (cast wrap u64 (cast wrap u32 obuf))))
+                    (drop fs2)
                     (set opos (add opos (const u64 4)))
-                    (set nout (sub nout (const u64 4)))
-                    (let msh2 (shl nout (const u64 3)))
-                    (let mmask2 (sub (shl (const u64 1) msh2) (const u64 1)))
-                    (set obuf (band obuf mmask2)))
+                    (set obuf (shr obuf (const u64 32)))
+                    (set nout (sub nout (const u64 4))))
                   (do)))
               (do
                 (let allones (sub (shl (const u64 1) nbits) (const u64 1)))
@@ -366,14 +356,11 @@
       (do))
     (if (gt nout (const u64 0))
       (do
-        (let tsh (shl (sub (const u64 4) nout) (const u64 3)))
-        (let bwt (call huff_bswap32 (cast wrap u32 (shl obuf tsh))))
-        (let stt (bytes.store_u64_le hb (add start opos) (cast wrap u64 bwt)))
+        (let stt (bytes.store_u64_le_unchecked hb opos (cast wrap u64 (cast wrap u32 obuf))))
         (drop stt)
-        (set opos (add opos nout))
-        (set nout (const u64 0)))
+        (set opos (add opos nout)))
       (do))
-    (let tr (bytes.truncate hb (add start opos)))
+    (let tr (bytes.truncate hb opos))
     (drop tr)
     (return (const bool true)))
 

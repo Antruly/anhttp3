@@ -92,7 +92,7 @@ def build_same_next(entries):
     return b"".join(struct.pack("<I", v) for v in out)
 
 
-def build_huff_root_trie(syms):
+def build_huff_root_trie(syms, peekbits=14):
     # Build binary prefix trie; nodes are internal node ids.
     nodes = []  # list of [c0,c1], child is ('leaf', sym) or int node id
     nodes.append([None, None])
@@ -125,15 +125,15 @@ def build_huff_root_trie(syms):
             else:
                 vals.append(ch)
         tbytes += struct.pack("<HH", vals[0], vals[1])
-    # Root table for 12-bit peek
+    # Root table for 14-bit peek
     rbytes = bytearray()
-    for v in range(4096):
+    for v in range(1 << peekbits):
         node = 0
         consumed = 0
         syms = []
         c_last = 0
-        while consumed < 12:
-            bit = (v >> (11 - consumed)) & 1
+        while consumed < peekbits:
+            bit = (v >> (peekbits - 1 - consumed)) & 1
             consumed += 1
             ch = nodes[node][bit]
             if isinstance(ch, tuple):
@@ -151,10 +151,11 @@ def build_huff_root_trie(syms):
             entry = (syms[0] & 0xFF) | (c_last << 25) | (1 << 30)
         else:
             assert len(syms) == 2 and syms[0] != 256 and syms[1] != 256
-            # Store the two output bytes in big-endian order in the low 16
-            # bits (sym0 << 8 | sym1); bits 21..22 hold the entry kind and
-            # bits 27..31 the consumed bit count so decode needs no masks.
-            entry = (((syms[0] & 0xFF) << 8) | (syms[1] & 0xFF)
+            # Store the two output bytes in little-endian order in the low
+            # 16 bits (sym0 | sym1 << 8) so the decoder can OR them straight
+            # into a little-endian output accumulator; bits 25..29 hold the
+            # consumed bit count and bits 30..31 the kind.
+            entry = ((syms[0] & 0xFF) | ((syms[1] & 0xFF) << 8)
                      | (c_last << 25) | (2 << 30))
         rbytes += struct.pack("<I", entry)
     return bytes(tbytes), bytes(rbytes)
@@ -270,7 +271,7 @@ def main():
     (return """
     body += lit(huff_trie) + b"))\n\n"
     body += b"""  (fn huff_root
-    (doc "Huffman decoder 12-bit peek table: 4096 u32 entries (payload/node low 16, kind bits 30..31, bit count bits 25..29), followed by 1024 zero pad bytes at offset 16384.")
+    (doc "Huffman decoder 14-bit peek table: 16384 u32 entries (payload/node low 16, kind bits 30..31, bit count bits 25..29), followed by 1024 zero pad bytes at offset 65536.")
     (params) (ret string) (effects)
     (return """
     body += lit(huff_root + bytes(1024)) + b"))\n)\n"
