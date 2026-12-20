@@ -21,7 +21,7 @@ ORACLE = os.environ.get("H3_ORACLE", os.path.join(ROOT, "build", "h3_oracle"))
 
 def run(binary, lines):
     p = subprocess.run([binary], input=("\n".join(lines) + "\n").encode(),
-                       capture_output=True)
+                       capture_output=True, timeout=60)
     if p.returncode != 0:
         raise SystemExit("%s failed %d: %s" % (binary, p.returncode,
                                                p.stderr.decode(errors="replace")[:300]))

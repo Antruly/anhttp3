@@ -24,7 +24,7 @@ def run_cases(binary, cases):
         lines.extend(cmds)
         lines.append("__case_marker__ %d" % i)
     p = subprocess.run([binary], input=("\n".join(lines) + "\n").encode(),
-                       capture_output=True)
+                       capture_output=True, timeout=60)
     if p.returncode != 0:
         raise SystemExit("binary %s exited %d: %s" % (
             binary, p.returncode, p.stderr.decode(errors="replace")[:600]))

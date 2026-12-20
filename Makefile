@@ -10,6 +10,7 @@ BENCH_NATIVE ?= -O3 -march=native
 NGHTTP3_DIR ?= /home/zwy/projects/http3-refs/nghttp3
 NGHTTP3_INC ?= $(NGHTTP3_DIR)/lib/includes
 NGHTTP3_LIB ?= $(NGHTTP3_DIR)/build-ng/lib/libnghttp3.a
+NGHTTP3_GEN_INC ?= $(NGHTTP3_DIR)/build-ng/lib/includes
 VSI ?= $(CURDIR)/scripts/clang_o3.sh
 export ANLANG_CLANG ?= $(VSI)
 
@@ -25,22 +26,29 @@ prepare:
 
 check:
 	$(ANLANGC) check src/main.anl
-	$(ANLANGC) check tests/logic_test.anl
-	@if [ -f tests/bench/bench_anhttp3.anl ]; then $(ANLANGC) check tests/bench/bench_anhttp3.anl; fi
+	$(ANLANGC) check tests/qpack_test.anl
+	$(ANLANGC) check tests/frame_test.anl
+	$(ANLANGC) check tests/conn_test.anl
+	$(ANLANGC) check tests/bench/bench_anhttp3.anl
 
 build: prepare
 	$(ANLANGC) build --cpu $(CPU) src/main.anl -o $(BUILD)/anhttp3
-	@if [ -f tests/logic_test.anl ]; then $(ANLANGC) build --cpu $(CPU) tests/logic_test.anl -o $(BUILD)/logic_test; fi
+	$(ANLANGC) build --cpu $(CPU) tests/cli_conn.anl -o $(BUILD)/anhttp3_conn
+	$(ANLANGC) build --cpu $(CPU) tests/qpack_test.anl -o $(BUILD)/qpack_test
+	$(ANLANGC) build --cpu $(CPU) tests/frame_test.anl -o $(BUILD)/frame_test
+	$(ANLANGC) build --cpu $(CPU) tests/conn_test.anl -o $(BUILD)/conn_test
+	$(ANLANGC) build --cpu $(CPU) tests/ctest.anl -o $(BUILD)/ctest
+	$(ANLANGC) build --cpu $(CPU) tests/qtest.anl -o $(BUILD)/qtest
 
 build-baseline: prepare
 	$(ANLANGC) build --cpu baseline src/main.anl -o $(BUILD)/anhttp3_baseline
 
 oracle: prepare
 	@if [ -f "$(NGHTTP3_LIB)" ]; then \
-	  $(CC) -O2 -I$(NGHTTP3_INC) tests/diff/h3_oracle.c $(NGHTTP3_LIB) -o $(BUILD)/h3_oracle; \
+	  $(CC) -O2 -I$(NGHTTP3_INC) -I$(NGHTTP3_GEN_INC) tests/diff/h3_oracle.c $(NGHTTP3_LIB) -o $(BUILD)/h3_oracle; \
 	else echo "oracle: skipped (libnghttp3.a not found at $(NGHTTP3_LIB))"; fi
 
-test: build
+test: build oracle
 	./tests/run_tests.sh
 
 diff-test: build oracle
@@ -51,8 +59,8 @@ split-test: build
 
 build-bench: prepare
 	@if [ -f "$(NGHTTP3_LIB)" ]; then \
-	  $(CC) $(BENCH_CFLAGS) -I$(NGHTTP3_INC) tests/bench/bench_nghttp3.c $(NGHTTP3_LIB) -o $(BUILD)/bench_nghttp3 -lm; \
-	  $(CC) $(BENCH_NATIVE) -I$(NGHTTP3_INC) tests/bench/bench_nghttp3.c $(NGHTTP3_LIB) -o $(BUILD)/bench_nghttp3_native -lm; \
+	  $(CC) $(BENCH_CFLAGS) -I$(NGHTTP3_INC) -I$(NGHTTP3_GEN_INC) tests/bench/bench_nghttp3.c $(NGHTTP3_LIB) -o $(BUILD)/bench_nghttp3 -lm; \
+	  $(CC) $(BENCH_NATIVE) -I$(NGHTTP3_INC) -I$(NGHTTP3_GEN_INC) tests/bench/bench_nghttp3.c $(NGHTTP3_LIB) -o $(BUILD)/bench_nghttp3_native -lm; \
 	else echo "build-bench: skipped nghttp3 (lib not found)"; fi
 	$(ANLANGC) build --cpu native tests/bench/bench_anhttp3.anl -o $(BUILD)/bench_anhttp3
 	$(ANLANGC) build --cpu baseline tests/bench/bench_anhttp3.anl -o $(BUILD)/bench_anhttp3_baseline

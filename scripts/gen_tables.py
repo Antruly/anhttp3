@@ -19,7 +19,7 @@ def lit(data: bytes) -> bytes:
         if c == 0x22:
             out += b'\\"'
         elif c == 0x5C:
-            out += b'\\\\'
+            out += b'\\u{5c}'
         elif c == 0x0A:
             out += b'\\n'
         elif c == 0x0D:
@@ -140,7 +140,7 @@ def main():
     (return """
     body += lit(name_slots) + b"))\n\n"
     body += b"""  (fn static_exact_slots
-    (doc "Open-addressed FNV-1a hash slots (256 x u32 LE) mapping name\\0value to static index+1.")
+    (doc "Open-addressed FNV-1a hash slots (256 x u32 LE) mapping name/value to static index+1.")
     (params) (ret string) (effects)
     (return """
     body += lit(exact_slots) + b"))\n\n"
