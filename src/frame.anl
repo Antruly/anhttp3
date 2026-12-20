@@ -212,11 +212,4 @@
     (let ok2 (call varint_put hb value))
     (return (and ok1 ok2)))
 
-  (fn frame_put_frame
-    (doc "Append a complete frame with a raw payload string slice.")
-    (params (hb i64) (ftype u64) (payload string) (off u64) (len u64))
-    (ret bool)
-    (effects alloc)
-    (let ok1 (call frame_header_put hb ftype len))
-    (let ok2 (bytes.append_range hb payload off (add off len)))
-    (return (and ok1 ok2))))
+)

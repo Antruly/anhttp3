@@ -132,6 +132,15 @@
     (field name string)
     (field value string))
 
+  (type struct field_line_span
+    (field status i64)        ;; 0 ok, 1 error
+    (field err u64)
+    (field pos u64)
+    (field noff u64)
+    (field nlen u64)
+    (field voff u64)
+    (field vlen u64))
+
   (type struct str_result
     (field status i64)        ;; 0 incomplete, 1 ok, 2 error
     (field err u64)
@@ -168,31 +177,11 @@
     (effects)
     (return (match (div a b) (ok v) v (err) (const u64 0))))
 
-  (fn urem
-    (inline)
-    (params (a u64) (b u64))
-    (ret u64)
-    (effects)
-    (return (match (rem a b) (ok v) v (err) (const u64 0))))
 
-  (fn be16
-    (params (s string) (off u64))
-    (ret u64)
-    (effects)
-    (let a (cast wrap u64 (str.byte_at s off)))
-    (let b (cast wrap u64 (str.byte_at s (add off (const u64 1)))))
-    (return (bor (shl a (const u64 8)) b)))
 
-  (fn be32
-    (params (s string) (off u64))
-    (ret u64)
-    (effects)
-    (let a (cast wrap u64 (str.byte_at s off)))
-    (let b (cast wrap u64 (str.byte_at s (add off (const u64 1)))))
-    (let c (cast wrap u64 (str.byte_at s (add off (const u64 2)))))
-    (let d (cast wrap u64 (str.byte_at s (add off (const u64 3)))))
-    (return (bor (bor (shl a (const u64 24)) (shl b (const u64 16)))
-                 (bor (shl c (const u64 8)) d))))
+
+
+
 
   ;; Pack / unpack i64 handles (used for str.pin ids and nested vec handles).
   (fn handle_to_lo
@@ -287,13 +276,7 @@
     (let r (vec.set_len_u32 h n))
     (return r))
 
-  (fn bytes_to_str
-    (params (hb i64))
-    (ret string)
-    (effects alloc)
-    (let s (bytes.take_string hb))
-    (bytes.free hb)
-    (return s))
+
 
   ;; Write an RFC 7541/9204 prefixed integer into a bytes handle.
   (fn put_prefixed_int
@@ -321,11 +304,7 @@
         (return (and ok0 ok)))))
 
   ;; Append a string as bytes to a bytes handle.
-  (fn append_field
-    (params (hb i64) (s string))
-    (ret bool)
-    (effects alloc)
-    (return (bytes.append_str hb s)))
+
 
   ;; Append a raw byte range [off, off+len) of s to a bytes handle.
   (fn append_range

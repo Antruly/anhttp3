@@ -130,45 +130,70 @@
   ;; Event queue helpers
   ;; ------------------------------------------------------------------
 
-  (fn ev_vec_len (params (c i64)) (ret u64) (effects alloc)
-    (return (vec.len_u32 (call c_get_h c (const u64 6)))))
+
 
   (fn ev_total (params (c i64)) (ret u64) (effects alloc)
-    (return (shr (call ev_vec_len c) (const u64 4))))
+    (let base (call c_get c (const u64 59)))
+    (return (call udiv (sub (vec.len_u32 c) base) (const u64 12))))
+
+
 
   (fn ev_append
+    (inline)
     (params (c i64) (etype i64) (sid u64) (flags u64) (data string) (has_data bool)
             (sp_start u64) (sp_count u64) (kv_start u64) (kv_count u64) (aux1 u64))
     (ret unit)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let pin (const i64 0))
     (if has_data (do (set pin (str.pin data))) (do))
-    (let dl (select has_data (str.len data) (const u64 0)))
-    (let a (vec.push_u32 ev (cast wrap u32 etype)))
-    (let b (vec.push_u32 ev (cast wrap u32 (band sid (const u64 4294967295)))))
-    (let d (vec.push_u32 ev (cast wrap u32 (shr sid (const u64 32)))))
-    (let e (vec.push_u32 ev (cast wrap u32 flags)))
-    (let f (vec.push_u32 ev (call handle_to_lo pin)))
-    (let g (vec.push_u32 ev (call handle_to_hi pin)))
-    (let h (vec.push_u32 ev (cast wrap u32 (band dl (const u64 4294967295)))))
-    (let i (vec.push_u32 ev (cast wrap u32 (shr dl (const u64 32)))))
-    (let j (vec.push_u32 ev (cast wrap u32 sp_start)))
-    (let k (vec.push_u32 ev (cast wrap u32 sp_count)))
-    (let l (vec.push_u32 ev (cast wrap u32 kv_start)))
-    (let m (vec.push_u32 ev (cast wrap u32 kv_count)))
-    (let n (vec.push_u32 ev (cast wrap u32 (band aux1 (const u64 4294967295)))))
-    (let o (vec.push_u32 ev (cast wrap u32 (shr aux1 (const u64 32)))))
-    (let p (vec.push_u32 ev (const u32 0)))
-    (let q (vec.push_u32 ev (const u32 0)))
-    (drop a) (drop b) (drop d) (drop e) (drop f) (drop g) (drop h)
-    (drop i) (drop j) (drop k) (drop l) (drop m) (drop n) (drop o) (drop p) (drop q)
+    (let p1 (vec.append_u32_4 c (cast wrap u32 etype)
+              (cast wrap u32 (band sid (const u64 4294967295)))
+              (cast wrap u32 (shr sid (const u64 32)))
+              (cast wrap u32 flags)))
+    (let p2 (vec.append_u32_4 c (call handle_to_lo pin) (call handle_to_hi pin)
+              (cast wrap u32 sp_start) (cast wrap u32 sp_count)))
+    (let p3 (vec.append_u32_4 c (cast wrap u32 kv_start) (cast wrap u32 kv_count)
+              (cast wrap u32 (band aux1 (const u64 4294967295)))
+              (cast wrap u32 (shr aux1 (const u64 32)))))
+    (drop p1) (drop p2) (drop p3)
     (return (const unit)))
+
+
+  (fn ev_append_data
+    (inline)
+    (params (c i64) (sid u64) (data string))
+    (ret unit)
+    (effects alloc)
+    (let pin (str.pin data))
+    (let p1 (vec.append_u32_4 c (cast wrap u32 (call ev_data))
+              (cast wrap u32 (band sid (const u64 4294967295)))
+              (cast wrap u32 (shr sid (const u64 32)))
+              (const u32 0)))
+    (let p2 (vec.append_u32_4 c (call handle_to_lo pin) (call handle_to_hi pin)
+              (const u32 0) (const u32 0)))
+    (let p3 (vec.append_u32_4 c (const u32 0) (const u32 0) (const u32 0) (const u32 0)))
+    (drop p1) (drop p2) (drop p3)
+    (return (const unit)))
+
+
 
   (fn ev_spans_append
     (params (c i64) (spans i64) (hc u64))
     (ret u64)
     (effects alloc)
+    (let ebase (call c_get c (const u64 59)))
+    (if (eq (vec.len_u32 c) ebase)
+      (do
+        (let f58x (call c_get c (const u64 58)))
+        (if (ne f58x (const u64 0))
+          (do
+            (if (ne (band f58x (const u64 1)) (const u64 0))
+              (do (vec.clear_u32 (call c_get_h c (const u64 8)))) (do))
+            (if (ne (band f58x (const u64 2)) (const u64 0))
+              (do (vec.clear_u32 (call c_get_h c (const u64 10)))) (do))
+            (call c_set c (const u64 58) (const u64 0)))
+          (do)))
+      (do))
     (let sp (call c_get_h c (const u64 8)))
     (let start (vec.len_u32 sp))
     (let n (shl hc (const u64 2)))
@@ -179,124 +204,152 @@
         (let ok (vec.push_u32 sp v))
         (drop ok)
         (set i (add i (const u64 1)))))
+    (if (gt hc (const u64 0))
+      (do (call c_set c (const u64 58) (bor (call c_get c (const u64 58)) (const u64 1))))
+      (do))
     (return start))
+
 
   (fn ev_kv_append
     (params (c i64) (id u64) (val u64))
     (ret unit)
     (effects alloc)
     (let kv (call c_get_h c (const u64 10)))
-    (let a (vec.push_u32 kv (cast wrap u32 (band id (const u64 4294967295)))))
-    (let b (vec.push_u32 kv (cast wrap u32 (shr id (const u64 32)))))
-    (let d (vec.push_u32 kv (cast wrap u32 (band val (const u64 4294967295)))))
-    (let e (vec.push_u32 kv (cast wrap u32 (shr val (const u64 32)))))
-    (drop a) (drop b) (drop d) (drop e)
+    (let a (vec.append_u32_4 kv
+              (cast wrap u32 (band id (const u64 4294967295)))
+              (cast wrap u32 (shr id (const u64 32)))
+              (cast wrap u32 (band val (const u64 4294967295)))
+              (cast wrap u32 (shr val (const u64 32)))))
+    (drop a)
+    (call c_set c (const u64 58) (bor (call c_get c (const u64 58)) (const u64 2)))
     (return (const unit)))
+
 
   (fn h3_event_count
     (params (c i64))
     (ret u64)
     (effects alloc)
-    (let tot (call ev_total c))
+    (let base (call c_get c (const u64 59)))
+    (let elen (sub (vec.len_u32 c) base))
+    (if (eq elen (const u64 12)) (do (return (const u64 1))) (do))
+    (if (eq elen (const u64 0)) (do (return (const u64 0))) (do))
+    (let tot (call udiv elen (const u64 12)))
     (let head (call c_get c (const u64 34)))
     (return (sub tot head)))
+
+
+
 
   (fn ev_rec_offset
     (params (c i64) (idx u64))
     (ret u64)
     (effects alloc)
+    (let base (call c_get c (const u64 59)))
     (let head (call c_get c (const u64 34)))
-    (return (shl (add head idx) (const u64 4))))
+    (return (add base (mul (add head idx) (const u64 12)))))
+
 
   (fn h3_event_type
     (params (c i64) (idx u64))
     (ret i64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
+    (let base (call c_get c (const u64 59)))
+    (let elen (sub (vec.len_u32 c) base))
+    (if (and (eq elen (const u64 12)) (eq idx (const u64 0)))
+      (do (return (cast wrap i64 (vec.get_u32 c base (const u32 0)))))
+      (do))
     (let off (call ev_rec_offset c idx))
-    (return (cast wrap i64 (vec.get_u32 ev off (const u32 0)))))
+    (return (cast wrap i64 (vec.get_u32 c off (const u32 0)))))
+
+
 
   (fn h3_event_stream_id
     (params (c i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (let lo (cast wrap u64 (vec.get_u32 ev (add off (const u64 1)) (const u32 0))))
-    (let hi (cast wrap u64 (vec.get_u32 ev (add off (const u64 2)) (const u32 0))))
+    (let lo (cast wrap u64 (vec.get_u32 c (add off (const u64 1)) (const u32 0))))
+    (let hi (cast wrap u64 (vec.get_u32 c (add off (const u64 2)) (const u32 0))))
     (return (bor lo (shl hi (const u64 32)))))
+
 
   (fn h3_event_flags
     (params (c i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (return (cast wrap u64 (vec.get_u32 ev (add off (const u64 3)) (const u32 0)))))
+    (return (cast wrap u64 (vec.get_u32 c (add off (const u64 3)) (const u32 0)))))
+
 
   (fn h3_event_data
     (params (c i64) (idx u64))
     (ret string)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
-    (let off (call ev_rec_offset c idx))
-    (let lo (vec.get_u32 ev (add off (const u64 4)) (const u32 0)))
-    (let hi (vec.get_u32 ev (add off (const u64 5)) (const u32 0)))
+    (let base (call c_get c (const u64 59)))
+    (let elen (sub (vec.len_u32 c) base))
+    (let off (const u64 0))
+    (if (and (eq elen (const u64 12)) (eq idx (const u64 0)))
+      (do (set off base))
+      (do (set off (call ev_rec_offset c idx))))
+    (let lo (vec.get_u32 c (add off (const u64 4)) (const u32 0)))
+    (let hi (vec.get_u32 c (add off (const u64 5)) (const u32 0)))
     (let pin (call handle_from lo hi))
     (if (eq pin (const i64 0)) (do (return "")) (do))
     (return (str.pinned pin)))
+
+
 
   (fn h3_event_hdr_count
     (params (c i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (return (cast wrap u64 (vec.get_u32 ev (add off (const u64 9)) (const u32 0)))))
+    (return (cast wrap u64 (vec.get_u32 c (add off (const u64 7)) (const u32 0)))))
+
 
   (fn h3_event_kv_count
     (params (c i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (return (cast wrap u64 (vec.get_u32 ev (add off (const u64 11)) (const u32 0)))))
+    (return (cast wrap u64 (vec.get_u32 c (add off (const u64 9)) (const u32 0)))))
+
 
   (fn h3_event_kv_id
     (params (c i64) (idx u64) (j u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (let start (cast wrap u64 (vec.get_u32 ev (add off (const u64 10)) (const u32 0))))
+    (let start (cast wrap u64 (vec.get_u32 c (add off (const u64 8)) (const u32 0))))
     (let kv (call c_get_h c (const u64 10)))
     (let p (add start (shl j (const u64 2))))
     (let lo (cast wrap u64 (vec.get_u32 kv p (const u32 0))))
     (let hi (cast wrap u64 (vec.get_u32 kv (add p (const u64 1)) (const u32 0))))
     (return (bor lo (shl hi (const u64 32)))))
 
+
   (fn h3_event_kv_value
     (params (c i64) (idx u64) (j u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (let start (cast wrap u64 (vec.get_u32 ev (add off (const u64 10)) (const u32 0))))
+    (let start (cast wrap u64 (vec.get_u32 c (add off (const u64 8)) (const u32 0))))
     (let kv (call c_get_h c (const u64 10)))
     (let p (add start (shl j (const u64 2))))
     (let lo (cast wrap u64 (vec.get_u32 kv (add p (const u64 2)) (const u32 0))))
     (let hi (cast wrap u64 (vec.get_u32 kv (add p (const u64 3)) (const u32 0))))
     (return (bor lo (shl hi (const u64 32)))))
 
+
   (fn h3_event_id
     (params (c i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (let lo (cast wrap u64 (vec.get_u32 ev (add off (const u64 12)) (const u32 0))))
-    (let hi (cast wrap u64 (vec.get_u32 ev (add off (const u64 13)) (const u32 0))))
+    (let lo (cast wrap u64 (vec.get_u32 c (add off (const u64 10)) (const u32 0))))
+    (let hi (cast wrap u64 (vec.get_u32 c (add off (const u64 11)) (const u32 0))))
     (return (bor lo (shl hi (const u64 32)))))
+
 
   (fn h3_event_hdr_name
     (params (c i64) (idx u64) (j u64))
@@ -318,67 +371,87 @@
     (params (c i64) (idx u64) (j u64) (which u64))
     (ret u64)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (let start (cast wrap u64 (vec.get_u32 ev (add off (const u64 8)) (const u32 0))))
+    (let start (cast wrap u64 (vec.get_u32 c (add off (const u64 6)) (const u32 0))))
     (let sp (call c_get_h c (const u64 8)))
     (return (cast wrap u64 (vec.get_u32 sp (add start (add (shl j (const u64 2)) which)) (const u32 0)))))
+
 
   (fn ev_unpin_data
     (params (c i64) (idx u64))
     (ret unit)
     (effects alloc)
-    (let ev (call c_get_h c (const u64 6)))
     (let off (call ev_rec_offset c idx))
-    (let lo (vec.get_u32 ev (add off (const u64 4)) (const u32 0)))
-    (let hi (vec.get_u32 ev (add off (const u64 5)) (const u32 0)))
+    (let lo (vec.get_u32 c (add off (const u64 4)) (const u32 0)))
+    (let hi (vec.get_u32 c (add off (const u64 5)) (const u32 0)))
     (let pin (call handle_from lo hi))
     (if (ne pin (const i64 0)) (do (str.unpin pin)) (do))
     (return (const unit)))
+
 
   (fn h3_event_pop
     (params (c i64))
     (ret unit)
     (effects alloc)
-    (let cnt (call h3_event_count c))
-    (if (eq cnt (const u64 0)) (do (return (const unit))) (do))
-    (call ev_unpin_data c (const u64 0))
+    (let base (call c_get c (const u64 59)))
+    (let elen (sub (vec.len_u32 c) base))
+    (if (eq elen (const u64 12))
+      (do
+        (let lo0 (vec.get_u32 c (add base (const u64 4)) (const u32 0)))
+        (let hi0 (vec.get_u32 c (add base (const u64 5)) (const u32 0)))
+        (let pin0 (call handle_from lo0 hi0))
+        (if (ne pin0 (const i64 0)) (do (str.unpin pin0)) (do))
+        (let sl0 (vec.set_len_u32 c base))
+        (drop sl0)
+        (return (const unit)))
+      (do))
     (let head (call c_get c (const u64 34)))
+    (let tot (call udiv elen (const u64 12)))
+    (if (ge head tot) (do (return (const unit))) (do))
+    (let off (add base (mul head (const u64 12))))
+    (let lo (vec.get_u32 c (add off (const u64 4)) (const u32 0)))
+    (let hi (vec.get_u32 c (add off (const u64 5)) (const u32 0)))
+    (let pin (call handle_from lo hi))
+    (if (ne pin (const i64 0)) (do (str.unpin pin)) (do))
     (let nh (add head (const u64 1)))
-    (call c_set c (const u64 34) nh)
-    (let tot (call ev_total c))
     (if (ge nh tot)
       (do
-        (let ev (call c_get_h c (const u64 6)))
-        (vec.clear_u32 ev)
-        (let sp (call c_get_h c (const u64 8)))
-        (vec.clear_u32 sp)
-        (let kv (call c_get_h c (const u64 10)))
-        (vec.clear_u32 kv)
+        (let sl1 (vec.set_len_u32 c base))
+        (drop sl1)
         (call c_set c (const u64 34) (const u64 0)))
-      (do))
+      (do (call c_set c (const u64 34) nh)))
     (return (const unit)))
+
+
+
 
   (fn h3_event_clear
     (params (c i64))
     (ret unit)
     (effects alloc)
-    (let cnt (call h3_event_count c))
-    (let i (const u64 0))
+    (let base (call c_get c (const u64 59)))
+    (let elen (sub (vec.len_u32 c) base))
+    (let cnt (call udiv elen (const u64 12)))
+    (let head (call c_get c (const u64 34)))
+    (let i head)
     (while (lt i cnt)
       (do
-        (call ev_unpin_data c (const u64 0))
-        (let head (call c_get c (const u64 34)))
-        (call c_set c (const u64 34) (add head (const u64 1)))
+        (let off (add base (mul i (const u64 12))))
+        (let lo (vec.get_u32 c (add off (const u64 4)) (const u32 0)))
+        (let hi (vec.get_u32 c (add off (const u64 5)) (const u32 0)))
+        (let pin (call handle_from lo hi))
+        (if (ne pin (const i64 0)) (do (str.unpin pin)) (do))
         (set i (add i (const u64 1)))))
-    (let ev (call c_get_h c (const u64 6)))
-    (vec.clear_u32 ev)
+    (let sl (vec.set_len_u32 c base))
+    (drop sl)
     (let sp (call c_get_h c (const u64 8)))
     (vec.clear_u32 sp)
     (let kv (call c_get_h c (const u64 10)))
     (vec.clear_u32 kv)
+    (call c_set c (const u64 58) (const u64 0))
     (call c_set c (const u64 34) (const u64 0))
     (return (const unit)))
+
 
   ;; ------------------------------------------------------------------
   ;; SETTINGS / control frame handling
@@ -392,6 +465,19 @@
     (if (ne err (const u64 0)) (do (return err)) (do))
     (let limit (str.len payload))
     (let pos (const u64 0))
+    (let ebase0 (call c_get c (const u64 59)))
+    (if (eq (vec.len_u32 c) ebase0)
+      (do
+        (let f580 (call c_get c (const u64 58)))
+        (if (ne f580 (const u64 0))
+          (do
+            (if (ne (band f580 (const u64 1)) (const u64 0))
+              (do (vec.clear_u32 (call c_get_h c (const u64 8)))) (do))
+            (if (ne (band f580 (const u64 2)) (const u64 0))
+              (do (vec.clear_u32 (call c_get_h c (const u64 10)))) (do))
+            (call c_set c (const u64 58) (const u64 0)))
+          (do)))
+      (do))
     (let kv_start (shr (vec.len_u32 (call c_get_h c (const u64 10))) (const u64 2)))
     (let kv_count (const u64 0))
     (let qcap (const u64 0))
@@ -984,7 +1070,7 @@
     (let buf (call stream_buf_take c si))
     (if (gt (str.len buf) (const u64 0))
       (do
-        (let fr (call conn_feed_bytes c si buf (const u64 0) (str.len buf)))
+        (let fr (call conn_feed_bytes c si (call stream_get c si (const u64 2)) buf (const u64 0) (str.len buf)))
         (let fst (get fr status))
         (let ferr (get fr err))
         (let fsid (get fr stream_id))
@@ -1377,45 +1463,27 @@
     (if (eq state (const u64 4)) (do (return (call feed_state_uni c si data p))) (do))
     (return (call rr_ok end sid)))
 
-  (fn conn_feed_bytes
-    (params (c i64) (si u64) (data string) (off u64) (end u64))
-    (ret h3_recv_result)
-    (effects alloc)
-    (let sid (call stream_get64 c si (const u64 0)))
-    (let p off)
-    (let go (const bool true))
-    (while (and go (lt p end))
-      (do
-        (let kind (call stream_get c si (const u64 2)))
-        (let ut (call stream_get c si (const u64 3)))
-        (if (and (eq kind (const u64 1)) (eq ut (const u64 3)))
-          (do
-            (let qdec (call c_get_h c (const u64 2)))
-            (let qde (call qpack_dec_recv_encoder_stream qdec data p (sub end p)))
-            (if (ne qde (const u64 0))
-              (do (return (call rr_conn qde)))
-              (do (set p end))))
-          (do
-            (if (and (eq kind (const u64 1)) (eq ut (const u64 4)))
-              (do
-                (let qenc (call c_get_h c (const u64 4)))
-                (let qee (call qpack_enc_recv_decoder_stream qenc data p (sub end p)))
-                (if (ne qee (const u64 0))
-                  (do (return (call rr_conn qee)))
-                  (do (set p end))))
-              (do
-                (let sr (call feed_dispatch c si data p end))
-                (let sst (get sr status))
-                (let serr (get sr err))
-                (let scons (get sr consumed))
-                (let sids (get sr stream_id))
-                (drop sr)
-                (if (ne sst (call rx_ok))
-                  (do (return (make h3_recv_result (field status sst) (field err serr)
-                              (field consumed (const u64 0)) (field stream_id sids))))
-                  (do (set p scons)))))))))
-    (return (call rr_ok (sub p off) sid)))
+  (fn conn_len_begin (inline) (doc "Handle a completed frame length varint for a bidirectional or control stream; returns 0 or packed error (err<<2 | stream_kind).") (params (c i64) (si u64) (kind u64) (flen u64)) (ret u64) (effects alloc) (if (eq kind (const u64 0)) (do (let ft1 (call stream_get64 c si (const u64 10))) (if (eq ft1 (call ft_data)) (do (let flg1 (call stream_get c si (const u64 4))) (if (or (ne (band flg1 (const u64 16)) (const u64 0)) (or (ne (band flg1 (const u64 4)) (const u64 0)) (eq (band flg1 (const u64 2)) (const u64 0)))) (do (return (bor (shl (call err_h3_frame_unexpected) (const u64 2)) (const u64 1)))) (do)) (if (ne (band flg1 (const u64 64)) (const u64 0)) (do (call stream_set c si (const u64 4) (bor flg1 (const u64 32))) (return (bor (shl (call err_h3_message_error) (const u64 2)) (const u64 2)))) (do)) (call stream_set64 c si (const u64 14) flen) (if (gt flen (const u64 0)) (do (if (le flen (const u64 4294967295)) (do (if (eq (call stream_get c si (const u64 21)) (const u64 0)) (do (call stream_set c si (const u64 5) (const u64 6))) (do (call stream_set c si (const u64 5) (const u64 2))))) (do (call stream_set c si (const u64 5) (const u64 2))))) (do (call stream_set c si (const u64 5) (const u64 0)))) (return (const u64 0))) (do (if (or (eq ft1 (const u64 3)) (or (eq ft1 (const u64 4)) (or (eq ft1 (const u64 7)) (or (eq ft1 (const u64 13)) (or (eq ft1 (const u64 2)) (or (eq ft1 (const u64 6)) (or (eq ft1 (const u64 8)) (eq ft1 (const u64 9))))))))) (do (return (bor (shl (call err_h3_frame_unexpected) (const u64 2)) (const u64 1)))) (do)) (if (or (eq ft1 (const u64 1)) (eq ft1 (const u64 5))) (do (let br1 (call conn_begin_frame c si)) (let bst1 (get br1 status)) (let ber1 (get br1 err)) (drop br1) (if (ne bst1 (call rx_ok)) (do (return (bor (shl ber1 (const u64 2)) (select (eq bst1 (call rx_stream_error)) (const u64 2) (const u64 1))))) (do)) (return (const u64 0))) (do (if (gt flen (const u64 0)) (do (if (le flen (const u64 4294967295)) (do (call stream_set c si (const u64 14) (band flen (const u64 4294967295))) (call stream_set c si (const u64 5) (const u64 7))) (do (call stream_set64 c si (const u64 14) flen) (call stream_set c si (const u64 5) (const u64 3))))) (do (call stream_set c si (const u64 5) (const u64 0)))) (return (const u64 0))))))) (do (let br2 (call conn_begin_frame c si)) (let bst2 (get br2 status)) (let ber2 (get br2 err)) (drop br2) (if (ne bst2 (call rx_ok)) (do (return (bor (shl ber2 (const u64 2)) (select (eq bst2 (call rx_stream_error)) (const u64 2) (const u64 1))))) (do)) (return (const u64 0)))))
 
+  (fn conn_data_chunk
+    (doc "Emit a DATA event for a complete or partial payload chunk and advance the stream remaining count.")
+    (params (c i64) (si u64) (sid u64) (data string) (off u64) (end u64) (rem u64))
+    (ret unit)
+    (effects alloc)
+    (let take (sub end off))
+    (if (gt take (const u64 0))
+      (do
+        (let sl (str.slice data off take))
+        (call ev_append_data c sid sl))
+      (do))
+    (let nr (sub rem take))
+    (call stream_set c si (const u64 14) (band nr (const u64 4294967295)))
+    (if (eq nr (const u64 0))
+      (do (call stream_set c si (const u64 5) (const u64 0)))
+      (do))
+    (return (const unit)))
+
+  (fn conn_feed_bytes (doc "Feed bytes for a stream into the connection state machine.") (params (c i64) (si u64) (kind u64) (data string) (off u64) (end u64)) (ret h3_recv_result) (effects alloc) (let sid (call stream_get64 c si (const u64 0))) (let p off) (let st (call stream_get c si (const u64 5))) (let go (const bool true)) (while (and go (lt p end)) (do (let p0 p) (if (eq kind (const u64 1)) (do (let ut1 (call stream_get c si (const u64 3))) (if (eq ut1 (const u64 3)) (do (let qdec (call c_get_h c (const u64 2))) (let qde (call qpack_dec_recv_encoder_stream qdec data p (sub end p))) (if (ne qde (const u64 0)) (do (return (call rr_conn qde))) (do)) (set p end)) (do)) (if (and (lt p end) (eq ut1 (const u64 4))) (do (let qenc (call c_get_h c (const u64 4))) (let qee (call qpack_enc_recv_decoder_stream qenc data p (sub end p))) (if (ne qee (const u64 0)) (do (return (call rr_conn qee))) (do)) (set p end)) (do))) (do)) (if (eq st (const u64 0)) (do (if (eq (call stream_get c si (const u64 9)) (const u64 0)) (do (let vr0 (call varint_get data p end)) (let vst0 (get vr0 status)) (let vval0 (get vr0 value)) (let vpos0 (get vr0 pos)) (drop vr0) (if (eq vst0 (const i64 1)) (do (call stream_set64 c si (const u64 10) vval0) (call stream_set c si (const u64 5) (const u64 1)) (set st (const u64 1)) (set p vpos0)) (do))) (do))) (do)) (if (eq st (const u64 1)) (do (if (eq (call stream_get c si (const u64 9)) (const u64 0)) (do (let vr1 (call varint_get data p end)) (let vst1 (get vr1 status)) (let vval1 (get vr1 value)) (let vpos1 (get vr1 pos)) (drop vr1) (if (eq vst1 (const i64 1)) (do (set p vpos1) (call stream_set64 c si (const u64 12) vval1) (let ec1 (call conn_len_begin c si kind vval1)) (if (ne ec1 (const u64 0)) (do (let est1 (select (eq (band ec1 (const u64 3)) (const u64 2)) (call rx_stream_error) (call rx_conn_error))) (let eer1 (shr ec1 (const u64 2))) (let esid1 (select (eq est1 (call rx_stream_error)) sid (const u64 0))) (return (make h3_recv_result (field status est1) (field err eer1) (field consumed (const u64 0)) (field stream_id esid1)))) (do)) (set st (call stream_get c si (const u64 5)))) (do))) (do))) (do)) (if (eq st (const u64 6)) (do (let rem6 (call stream_get c si (const u64 14))) (let avail6 (sub end p)) (let take6 (select (lt rem6 avail6) rem6 avail6)) (if (gt take6 (const u64 0)) (do (let sl6 (str.slice data p take6)) (call ev_append c (call ev_data) sid (const u64 0) sl6 (const bool true) (const u64 0) (const u64 0) (const u64 0) (const u64 0) (const u64 0))) (do)) (let nr6 (sub rem6 take6)) (call stream_set c si (const u64 14) (band nr6 (const u64 4294967295))) (set p (add p take6)) (if (eq nr6 (const u64 0)) (do (call stream_set c si (const u64 5) (const u64 0)) (set st (const u64 0))) (do))) (do)) (if (eq st (const u64 7)) (do (let rem7 (call stream_get c si (const u64 14))) (let avail7 (sub end p)) (if (le rem7 avail7) (do (set p (add p rem7)) (call stream_set c si (const u64 5) (const u64 0)) (set st (const u64 0))) (do (let nr7 (sub rem7 avail7)) (call stream_set c si (const u64 14) nr7) (set p end)))) (do)) (if (eq st (const u64 3)) (do (let rem3 (call stream_get64 c si (const u64 14))) (let avail3 (sub end p)) (if (le rem3 avail3) (do (set p (add p rem3)) (call stream_set c si (const u64 5) (const u64 0)) (set st (const u64 0))) (do (let nr3 (sub rem3 avail3)) (call stream_set64 c si (const u64 14) nr3) (set p end)))) (do)) (if (eq p p0) (do (let srf (call feed_dispatch c si data p end)) (let sstf (get srf status)) (let serf (get srf err)) (let scof (get srf consumed)) (let sidf (get srf stream_id)) (drop srf) (if (ne sstf (call rx_ok)) (do (return (make h3_recv_result (field status sstf) (field err serf) (field consumed (const u64 0)) (field stream_id sidf)))) (do (set p scof))) (set st (call stream_get c si (const u64 5)))) (do)))) (return (call rr_ok (sub p off) sid)))
   (fn conn_finish_bidi
     (params (c i64) (si u64))
     (ret h3_recv_result)
@@ -1491,8 +1559,6 @@
     (call c_set_h c (const u64 2) qdec)
     (let qenc (call qpack_enc_new (const u64 0) (const u64 0)))
     (call c_set_h c (const u64 4) qenc)
-    (let ev (vec.new_u32 (const u64 256)))
-    (call c_set_h c (const u64 6) ev)
     (let sp (vec.new_u32 (const u64 128)))
     (call c_set_h c (const u64 8) sp)
     (let kv (vec.new_u32 (const u64 64)))
@@ -1516,6 +1582,9 @@
     (call c_set_h c (const u64 35) scratch)
     (call c_set c (const u64 53) (const u64 0))
     (call c_set64 c (const u64 54) (const u64 0))
+    (call c_set c (const u64 55) (const u64 4294967295))
+    (call c_set c (const u64 56) (const u64 0))
+    (call c_set c (const u64 59) (const u64 64))
     (return c))
 
   (fn h3_conn_free
@@ -1532,7 +1601,6 @@
         (set i (add i (const u64 1)))))
     (call qpack_dec_free (call c_get_h c (const u64 2)))
     (call qpack_enc_free (call c_get_h c (const u64 4)))
-    (vec.free_u32 (call c_get_h c (const u64 6)))
     (vec.free_u32 (call c_get_h c (const u64 8)))
     (vec.free_u32 (call c_get_h c (const u64 10)))
     (vec.free_u32 (call c_get_h c (const u64 12)))
@@ -1623,7 +1691,23 @@
             (set si (call stream_new c stream_id (const u64 0) (const u64 0)))
             (call stream_set c si (const u64 5) (const u64 0)))))
       (do))
-    (if (call stream_flag c si (call rf_blocked))
+    (let kindv (select is_uni (const u64 1) (const u64 0)))
+    ;; Fast path for a DATA payload continuation on a bidirectional stream.
+    (if (and (and (not fin) (eq kindv (const u64 0))) (gt e o))
+      (do
+        (let st0 (call stream_get c si (const u64 5)))
+        (if (eq st0 (const u64 6))
+          (do
+            (let rem0 (cast wrap u64 (call stream_get c si (const u64 14))))
+            (if (le (sub e o) rem0)
+              (do
+                (call conn_data_chunk c si stream_id data o e rem0)
+                (return (call rr_ok (sub e o) stream_id)))
+              (do)))
+          (do)))
+      (do))
+    (let blk (call stream_flag c si (call rf_blocked)))
+    (if blk
       (do
         (if (gt e o)
           (do
@@ -1631,9 +1715,9 @@
             (drop bok))
           (do)))
       (do))
-    (if (and (not (call stream_flag c si (call rf_blocked))) (gt e o))
+    (if (and (not blk) (gt e o))
       (do
-        (let r (call conn_feed_bytes c si data o e))
+        (let r (call conn_feed_bytes c si kindv data o e))
         (let st (get r status))
         (let er (get r err))
         (let esid (get r stream_id))
@@ -1652,11 +1736,11 @@
                       (field consumed (const u64 0)) (field stream_id esid))))
           (do)))
       (do))
-    (let fi2 (call stream_find c stream_id))
-    (if (eq fi2 (const u64 18446744073709551615))
-      (do (return (call rr_ok (sub e o) stream_id))) (do))
     (if fin
       (do
+        (let fi2 (call stream_find c stream_id))
+        (if (eq fi2 (const u64 18446744073709551615))
+          (do (return (call rr_ok (sub e o) stream_id))) (do))
         (let fkind (call stream_get c fi2 (const u64 2)))
         (if (eq fkind (const u64 1))
           (do
@@ -1689,20 +1773,22 @@
         (return (call rr_ok (sub e o) stream_id)))
       (do))
     ;; If this was the QPACK encoder stream, new inserts may unblock streams.
-    (let kind2 (call stream_get c fi2 (const u64 2)))
-    (let ut2 (call stream_get c fi2 (const u64 3)))
-    (if (and (eq kind2 (const u64 1)) (eq ut2 (const u64 3)))
+    (if is_uni
       (do
-        (let rr (call conn_resume_all_blocked c))
-        (let rst (get rr status))
-        (let rer (get rr err))
-        (let rsid (get rr stream_id))
-        (drop rr)
-        (if (ne rst (call rx_ok))
+        (let ut2 (call stream_get c si (const u64 3)))
+        (if (eq ut2 (const u64 3))
           (do
-            (if (eq rst (call rx_conn_error)) (do (call conn_mark_fatal c rer)) (do))
-            (return (make h3_recv_result (field status rst) (field err rer)
-                      (field consumed (const u64 0)) (field stream_id rsid)))) (do)))
+            (let rr (call conn_resume_all_blocked c))
+            (let rst (get rr status))
+            (let rer (get rr err))
+            (let rsid (get rr stream_id))
+            (drop rr)
+            (if (ne rst (call rx_ok))
+              (do
+                (if (eq rst (call rx_conn_error)) (do (call conn_mark_fatal c rer)) (do))
+                (return (make h3_recv_result (field status rst) (field err rer)
+                          (field consumed (const u64 0)) (field stream_id rsid)))) (do)))
+          (do)))
       (do))
     (return (call rr_ok (sub e o) stream_id)))
 

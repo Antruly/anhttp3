@@ -121,22 +121,7 @@
     (effects)
     (return (str.eq s lit)))
 
-  (fn hx_eq_ci_lit
-    (params (s string) (lit string))
-    (ret bool)
-    (effects)
-    (let n (str.len s))
-    (if (ne n (str.len lit)) (do (return (const bool false))) (do))
-    (let i (const u64 0))
-    (while (lt i n)
-      (do
-        (let a (cast wrap u32 (str.byte_at s i)))
-        (let b (cast wrap u32 (str.byte_at lit i)))
-        (if (and (ge a (const u32 65)) (le a (const u32 90))) (do (set a (add a (const u32 32)))) (do))
-        (if (and (ge b (const u32 65)) (le b (const u32 90))) (do (set b (add b (const u32 32)))) (do))
-        (if (ne a b) (do (return (const bool false))) (do))
-        (set i (add i (const u64 1)))))
-    (return (const bool true)))
+
 
   (fn hx_parse_u64
     (params (s string))

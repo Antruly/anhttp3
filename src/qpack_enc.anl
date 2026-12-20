@@ -13,7 +13,8 @@
     (only dt_init dt_count dt_bytes dt_insert_count dt_capacity dt_hard_max
           dt_entry_name dt_entry_value dt_evict_one dt_evict_to_fit
           dt_add_entry dt_get_name_rel dt_get_value_rel dt_lookup_exact dt_lookup_name
-          dt_free dt_max_abs static_count static_name static_lookup_exact static_lookup_name
+          dt_free dt_max_abs static_count static_name static_lookup_exact
+          static_lookup_exact_from static_lookup_name
           static_value qpack_read_int qv_put_byte qv_put_int qv_put_string qv_take_string))
 
   ;; ------------------------------------------------------------------
@@ -146,25 +147,53 @@
   ;; ------------------------------------------------------------------
 
   (fn enc_b_put_str
+    (inline)
     (params (hb i64) (s string) (allow_huff bool))
     (ret bool)
     (effects alloc)
     (let n (str.len s))
+    (if (le hb (const i64 0)) (do (return (const bool false))) (do))
     (if allow_huff
       (do
-        (let hl (call huffman_encoded_len s (const u64 0) n))
+        (let start (bytes.len hb))
+        (let ph (bytes.append_u8 hb (const u32 0)))
+        (drop ph)
+        (let eok (call huffman_encode_append hb s (const u64 0) n))
+        (if (not eok)
+          (do (let tr0 (bytes.truncate hb start)) (drop tr0) (return (const bool false)))
+          (do))
+        (let hl (sub (bytes.len hb) (add start (const u64 1))))
         (if (lt hl n)
           (do
-            (let hok1 (call put_prefixed_int hb (const u32 128) hl (const u64 7)))
-            (if hok1
-              (do (return (call huffman_encode_append hb s (const u64 0) n)))
-              (do (return (const bool false)))))
-          (do)))
+            (if (lt hl (const u64 127))
+              (do
+                (let w (bytes.set_u8 hb start (cast wrap u32 (bor (const u64 128) hl))))
+                (drop w)
+                (return (const bool true)))
+              (do
+                (let tr1 (bytes.truncate hb start))
+                (drop tr1)
+                (let hok1 (call put_prefixed_int hb (const u32 128) hl (const u64 7)))
+                (if (not hok1) (do (return (const bool false))) (do))
+                (return (call huffman_encode_append hb s (const u64 0) n)))))
+          (do
+            (let tr2 (bytes.truncate hb start))
+            (drop tr2)
+            (if (lt n (const u64 127))
+              (do (let w2 (bytes.append_u8 hb (cast wrap u32 n))) (drop w2))
+              (do
+                (let rok2 (call put_prefixed_int hb (const u32 0) n (const u64 7)))
+                (if (not rok2) (do (return (const bool false))) (do))))
+            (return (bytes.append_str hb s)))))
       (do))
-    (let rok1 (call put_prefixed_int hb (const u32 0) n (const u64 7)))
-    (if rok1
-      (do (return (bytes.append_str hb s)))
-      (do (return (const bool false)))))
+    (if (lt n (const u64 127))
+      (do (let oraw (bytes.append_u8 hb (cast wrap u32 n))) (drop oraw))
+      (do
+        (let rok1 (call put_prefixed_int hb (const u32 0) n (const u64 7)))
+        (if (not rok1) (do (return (const bool false))) (do))))
+    (return (bytes.append_str hb s)))
+
+
 
   (fn enc_qv_put_str
     (params (vh i64) (s string) (allow_huff bool))
@@ -205,21 +234,66 @@
     (ret bool)
     (effects alloc)
     (let n (str.len name))
+    (if (le hb (const i64 0)) (do (return (const bool false))) (do))
     (if allow_huff
       (do
-        (let hl (call huffman_encoded_len name (const u64 0) n))
+        (let start (bytes.len hb))
+        (let ph (bytes.append2_u8 hb (const u32 0) (const u32 0)))
+        (drop ph)
+        (let eok (call huffman_encode_append hb name (const u64 0) n))
+        (if (not eok)
+          (do (let tr0 (bytes.truncate hb start)) (drop tr0) (return (const bool false)))
+          (do))
+        (let hl (sub (bytes.len hb) (add start (const u64 2))))
         (if (lt hl n)
           (do
-            (let hok1 (call put_prefixed_int hb (const u32 40) hl (const u64 3)))
-            (if hok1
-              (do (return (call huffman_encode_append hb name (const u64 0) n)))
-              (do (return (const bool false)))))
-          (do)))
+            (if (lt hl (const u64 7))
+              (do
+                (let cp (bytes.copy_within hb (add start (const u64 1)) (add start (const u64 2)) hl))
+                (drop cp)
+                (let nl (sub (bytes.len hb) (const u64 1)))
+                (let trc (bytes.truncate hb nl))
+                (drop trc)
+                (let w (bytes.set_u8 hb start (cast wrap u32 (bor (const u64 40) hl))))
+                (drop w)
+                (return (const bool true)))
+              (do
+                (if (lt hl (const u64 135))
+                  (do
+                    (let w1 (bytes.set_u8 hb start (const u32 47)))
+                    (let w2 (bytes.set_u8 hb (add start (const u64 1)) (cast wrap u32 (sub hl (const u64 7)))))
+                    (drop w1) (drop w2)
+                    (return (const bool true)))
+                  (do
+                    (let tr1 (bytes.truncate hb start))
+                    (drop tr1)
+                    (let hok1 (call put_prefixed_int hb (const u32 40) hl (const u64 3)))
+                    (if (not hok1) (do (return (const bool false))) (do))
+                    (return (call huffman_encode_append hb name (const u64 0) n)))))))
+          (do
+            (let tr2 (bytes.truncate hb start))
+            (drop tr2)
+            (if (lt n (const u64 7))
+              (do (let orawh (bytes.append_u8 hb (cast wrap u32 (bor (const u64 32) n)))) (drop orawh))
+              (do
+                (if (lt n (const u64 135))
+                  (do (let o2rh (bytes.append2_u8 hb (const u32 39) (cast wrap u32 (sub n (const u64 7))))) (drop o2rh))
+                  (do
+                    (let rok1h (call put_prefixed_int hb (const u32 32) n (const u64 3)))
+                    (if (not rok1h) (do (return (const bool false))) (do))))))
+            (return (bytes.append_str hb name)))))
       (do))
-    (let rok1 (call put_prefixed_int hb (const u32 32) n (const u64 3)))
-    (if rok1
-      (do (return (bytes.append_str hb name)))
-      (do (return (const bool false)))))
+    (if (lt n (const u64 7))
+      (do (let oraw (bytes.append_u8 hb (cast wrap u32 (bor (const u64 32) n)))) (drop oraw))
+      (do
+        (if (lt n (const u64 135))
+          (do (let o2r (bytes.append2_u8 hb (const u32 39) (cast wrap u32 (sub n (const u64 7))))) (drop o2r))
+          (do
+            (let rok1 (call put_prefixed_int hb (const u32 32) n (const u64 3)))
+            (if (not rok1) (do (return (const bool false))) (do))))))
+    (return (bytes.append_str hb name)))
+
+
 
   ;; ------------------------------------------------------------------
   ;; Encoder stream insertion primitives (also used by tests to reproduce
@@ -366,7 +440,13 @@
     (params (hb i64) (idx u64) (value string) (huff bool))
     (ret bool)
     (effects alloc)
-    (let ok1 (call put_prefixed_int hb (const u32 80) idx (const u64 4)))
+    (let ok1 (const bool true))
+    (if (lt idx (const u64 15))
+      (do (let o1 (bytes.append_u8 hb (cast wrap u32 (bor (const u64 80) idx)))) (drop o1))
+      (do
+        (if (lt idx (const u64 143))
+          (do (let o2 (bytes.append2_u8 hb (const u32 95) (cast wrap u32 (sub idx (const u64 15))))) (drop o2))
+          (do (set ok1 (call put_prefixed_int hb (const u32 80) idx (const u64 4)))))))
     (let ok2 (call enc_b_put_str hb value huff))
     (return (and ok1 ok2)))
 
@@ -379,45 +459,57 @@
     (return (and ok1 ok2)))
 
   (fn enc_encode_field
+    (inline)
     (doc "Encode one field into hb, inserting when auto_insert is on. Returns updated required insert count or U64_MAX on error.")
-    (params (h i64) (hb i64) (stream_id u64) (name string) (value string) (base u64) (ric_in u64))
+    (params (h i64) (hb i64) (stream_id u64) (name string) (value string) (base u64) (ric_in u64) (huff bool) (auto bool) (dcnt u64))
     (ret u64)
     (effects alloc)
     (let ric ric_in)
-    (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
-    (let sidx (call static_lookup_exact name value))
+    (let sname (call static_lookup_name name))
+    (let sidx (call static_lookup_exact_from sname value))
     (if (ne sidx (const u64 18446744073709551615))
       (do
-        (let s_ok (call put_prefixed_int hb (const u32 192) sidx (const u64 6)))
-        (if s_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
-      (do))
-    (let drel (call dt_lookup_exact h name value))
-    (if (ne drel (const u64 18446744073709551615))
-      (do
-        (let d_ic (call dt_insert_count h))
-        (let d_abs (sub (sub d_ic drel) (const u64 1)))
-        (let d_ok (call enc_add_dyn_indexed hb d_abs base))
-        (if d_ok
+        (if (lt sidx (const u64 63))
           (do
-            (let d_nric (add d_abs (const u64 1)))
-            (return (select (gt d_nric ric) d_nric ric)))
-          (do (return (const u64 18446744073709551615)))))
+            (let so (bytes.append_u8 hb (cast wrap u32 (bor (const u64 192) sidx))))
+            (drop so)
+            (return ric))
+          (do
+            (let sok (call put_prefixed_int hb (const u32 192) sidx (const u64 6)))
+            (if sok (do (return ric)) (do (return (const u64 18446744073709551615)))))))
       (do))
-    (if (eq (call st_get h (const u64 26)) (const u64 1))
+    (if (gt dcnt (const u64 0))
+      (do
+        (let drel (call dt_lookup_exact h name value))
+        (if (ne drel (const u64 18446744073709551615))
+          (do
+            (let d_ic (call dt_insert_count h))
+            (let d_abs (sub (sub d_ic drel) (const u64 1)))
+            (let d_ok (call enc_add_dyn_indexed hb d_abs base))
+            (if d_ok
+              (do
+                (let d_nric (add d_abs (const u64 1)))
+                (return (select (gt d_nric ric) d_nric ric)))
+              (do (return (const u64 18446744073709551615)))))
+          (do)))
+      (do))
+    (if auto
       (do
         (let maxb (call st_get h (const u64 12)))
         (let need (add (add (str.len name) (str.len value)) (const u64 32)))
         (let cap (call dt_capacity h))
         (if (and (gt maxb (const u64 0))
                  (and (le need cap)
-                      (not (str.eq name "authorization"))))
+                      (and (not (str.eq name "authorization"))
+                           (not (str.eq name "Authorization")))))
           (do
-            (let nm (call static_lookup_name name))
             (let added (const u64 1))
-            (if (ne nm (const u64 18446744073709551615))
-              (do (set added (call qpack_enc_insert_name_ref_static h nm value)))
+            (if (ne sname (const u64 18446744073709551615))
+              (do (set added (call qpack_enc_insert_name_ref_static h sname value)))
               (do
-                (let dn (call dt_lookup_name h name))
+                (let dn (const u64 18446744073709551615))
+                (if (gt dcnt (const u64 0))
+                  (do (set dn (call dt_lookup_name h name))) (do))
                 (if (ne dn (const u64 18446744073709551615))
                   (do (set added (call qpack_enc_insert_name_ref_dynamic h dn value)))
                   (do (set added (call qpack_enc_insert_literal h name value))))))
@@ -434,13 +526,14 @@
               (do)))
           (do)))
       (do))
-    (let sname (call static_lookup_name name))
     (if (ne sname (const u64 18446744073709551615))
       (do
         (let st_ok (call enc_add_literal_name_static hb sname value huff))
         (if st_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
       (do))
-    (let dname (call dt_lookup_name h name))
+    (let dname (const u64 18446744073709551615))
+    (if (gt dcnt (const u64 0))
+      (do (set dname (call dt_lookup_name h name))) (do))
     (if (ne dname (const u64 18446744073709551615))
       (do
         (let dn_ic (call dt_insert_count h))
@@ -455,6 +548,7 @@
     (let lit_ok (call enc_add_literal_literal hb name value huff))
     (if lit_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
 
+
   (fn qpack_enc_encode
     (doc "Encode a header list (body + 4-u32 spans) for stream_id. Returns the field section block.")
     (params (h i64) (stream_id u64) (body string) (spans i64))
@@ -466,13 +560,18 @@
                   (field err (call err_qpack_decoder_stream)) (field data "")))) (do))
     (let n (vec.len_u32 spans))
     (let hcount (shr n (const u64 2)))
-    (let lines (bytes.new (const u64 256)))
+    (let lines (bytes.new (add (const u64 64) (shl hcount (const u64 5)))))
+    (let po (bytes.append2_u8 lines (const u32 0) (const u32 0)))
+    (drop po)
     (let base (const u64 0))
     (let fbase (call st_get64 h (const u64 16)))
     (if (eq fbase (const u64 18446744073709551615))
       (do (set base (call dt_insert_count h)))
       (do (set base fbase)))
     (let ric (const u64 0))
+    (let huff0 (ne (call st_get h (const u64 13)) (const u64 0)))
+    (let auto0 (eq (call st_get h (const u64 26)) (const u64 1)))
+    (let dcnt0 (call dt_count h))
     (let i (const u64 0))
     (let bad (const bool false))
     (while (and (not bad) (lt i hcount))
@@ -484,23 +583,26 @@
         (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
         (let name (str.slice body noff nlen))
         (let value (str.slice body voff vlen))
-        (let nr (call enc_encode_field h lines stream_id name value base ric))
+        (let nr (call enc_encode_field h lines stream_id name value base ric huff0 auto0 dcnt0))
         (if (eq nr (const u64 18446744073709551615))
           (do (set bad (const bool true)))
-          (do (set ric nr)))
+          (do
+            (set ric nr)
+            (if auto0 (do (set dcnt0 (call dt_count h))) (do))))
         (set i (add i (const u64 1)))))
     (if bad
       (do
         (bytes.free lines)
         (return (make encode_result (field ok (const bool false))
                   (field err (const u64 1)) (field data "")))) (do))
-    (let hb (bytes.new (add (bytes.len lines) (const u64 32))))
     (let ok (const bool true))
+    (let block "")
     (if (eq ric (const u64 0))
       (do
-        (set ok (call put_prefixed_int hb (const u32 0) (const u64 0) (const u64 8)))
-        (if ok (do (set ok (call put_prefixed_int hb (const u32 0) (const u64 0) (const u64 7)))) (do)))
+        (set block (bytes.take_string lines))
+        (bytes.free lines))
       (do
+        (let hb (bytes.new (const u64 32)))
         (let max_ents (call udiv (call dt_hard_max h) (const u64 32)))
         (if (eq max_ents (const u64 0))
           (do (set ok (const bool false)))
@@ -513,11 +615,19 @@
                 (if (ge base ric)
                   (do (set ok (call put_prefixed_int hb (const u32 0) (sub base ric) (const u64 7))))
                   (do (set ok (call put_prefixed_int hb (const u32 128) (sub (sub ric base) (const u64 1)) (const u64 7))))))
-              (do))))))
-    (let lbytes (bytes.take_string lines))
-    (if ok (do (set ok (bytes.append_str hb lbytes))) (do))
-    (let block (bytes.take_string hb))
-    (bytes.free hb)
+              (do))))
+        (if ok
+          (do
+            (let flen (sub (bytes.len lines) (const u64 2)))
+            (let lbytes (bytes.as_string lines (const u64 2) flen))
+            (set ok (bytes.append_str hb lbytes)))
+          (do))
+        (if ok
+          (do
+            (set block (bytes.take_string hb))
+            (bytes.free hb))
+          (do (bytes.free hb)))
+        (bytes.free lines)))
     (if (not ok)
       (do
         (return (make encode_result (field ok (const bool false))
@@ -538,6 +648,7 @@
       (do))
     (return (make encode_result (field ok (const bool true)) (field err (const u64 0))
               (field data block))))
+
 
   ;; ------------------------------------------------------------------
   ;; Decoder stream parsing

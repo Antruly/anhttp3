@@ -92,18 +92,38 @@
     (return (const unit)))
 
   (fn stream_find
+    (inline)
     (doc "Find the active stream record index for stream_id, or U64_MAX.")
     (params (c i64) (stream_id u64))
     (ret u64)
     (effects alloc)
+    (if (eq (shr stream_id (const u64 32)) (const u64 0))
+      (do
+        (let lo (cast wrap u32 stream_id))
+        (if (eq (call st_get c (const u64 55)) (cast wrap u64 lo))
+          (do
+            (let cs (call st_get c (const u64 56)))
+            (if (ne cs (const u64 0))
+              (do (return (sub cs (const u64 1))))
+              (do)))
+          (do)))
+      (do))
     (let n (call conn_stream_count c))
     (let i (const u64 0))
     (while (lt i n)
       (do
         (if (eq (call stream_get64 c i (const u64 0)) stream_id)
-          (do (return i)) (do))
+          (do
+            (if (eq (shr stream_id (const u64 32)) (const u64 0))
+              (do
+                (call st_set c (const u64 55) (band stream_id (const u64 4294967295)))
+                (call st_set c (const u64 56) (add i (const u64 1))))
+              (do (call st_set c (const u64 56) (const u64 0))))
+            (return i)) (do))
         (set i (add i (const u64 1)))))
     (return (const u64 18446744073709551615)))
+
+
 
   (fn stream_new
     (doc "Allocate a stream record and return its slot index.")
@@ -112,8 +132,15 @@
     (effects alloc)
     (let si (call conn_stream_count c))
     (let base (call stream_base si))
-    (let ok (call vec_ensure c (add base (const u64 32))))
+    (let oldlen (vec.len_u32 c))
+    (let newlen (add oldlen (const u64 32)))
+    (let ok (call vec_ensure c newlen))
     (drop ok)
+    (if (gt oldlen base)
+      (do
+        (let cp (vec.copy_within_u32 c (add base (const u64 32)) base (sub oldlen base)))
+        (drop cp))
+      (do))
     (let j (const u64 0))
     (while (lt j (const u64 32))
       (do
@@ -121,10 +148,20 @@
         (drop s)
         (set j (add j (const u64 1)))))
     (call st_set c (const u64 33) (add si (const u64 1)))
+    (call st_set c (const u64 59) (add base (const u64 32)))
     (call stream_set64 c si (const u64 0) stream_id)
     (call stream_set c si (const u64 2) kind)
     (call stream_set c si (const u64 3) utype)
+    (if (eq (shr stream_id (const u64 32)) (const u64 0))
+      (do
+        (call st_set c (const u64 55) (band stream_id (const u64 4294967295)))
+        (call st_set c (const u64 56) (add si (const u64 1))))
+      (do
+        (call st_set c (const u64 56) (const u64 0))))
     (return si))
+
+
+
 
   (fn stream_remove
     (doc "Remove stream slot si by swapping the last record into it.")
@@ -146,12 +183,23 @@
             (drop ok)
             (set j (add j (const u64 1))))))
       (do))
-    (let nn (sub n (const u64 1)))
-    (call st_set c (const u64 33) nn)
-    (let newlen (add (const u64 64) (shl nn (const u64 5))))
+    (let oldbase (call st_get c (const u64 59)))
+    (let oldlen (vec.len_u32 c))
+    (let newbase (sub oldbase (const u64 32)))
+    (if (gt oldlen oldbase)
+      (do
+        (let cp (vec.copy_within_u32 c newbase oldbase (sub oldlen oldbase)))
+        (drop cp))
+      (do))
+    (let newlen (sub oldlen (const u64 32)))
     (let r (vec.set_len_u32 c newlen))
     (drop r)
+    (call st_set c (const u64 33) last)
+    (call st_set c (const u64 59) newbase)
+    (call st_set c (const u64 56) (const u64 0))
     (return (const unit)))
+
+
 
   ;; ------------------------------------------------------------------
   ;; Incremental QUIC varint reader stored in the record

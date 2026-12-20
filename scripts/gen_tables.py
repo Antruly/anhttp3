@@ -157,38 +157,57 @@ def build_huff_root_trie(syms):
     return bytes(tbytes), bytes(rbytes)
 
 
+def build_huff_pair(syms):
+    out = bytearray()
+    for i in range(32, 127):
+        nb1, c1 = syms[i]
+        lsb1 = c1 >> (32 - nb1)
+        for j in range(32, 127):
+            nb2, c2 = syms[j]
+            nb = nb1 + nb2
+            if nb > 32:
+                out += struct.pack("<IB3x", 0, 0)
+                continue
+            lsb2 = c2 >> (32 - nb2)
+            out += struct.pack("<IB3x", (lsb1 << nb2) | lsb2, nb)
+    return bytes(out)
+
+
 def build_huff_pack(syms):
     out = bytearray()
     for nb, code in syms:
         lsb = code >> (32 - nb) if nb < 32 else code
-        out += struct.pack("<IB", lsb, nb)
+        out += struct.pack("<IB3x", lsb, nb)
     return bytes(out)
 
 
-def fnv1a(data: bytes, seed=2166136261) -> int:
-    h = seed
-    for b in data:
-        h ^= b
-        h = (h * 16777619) & 0xFFFFFFFF
+def static_hash(name):
+    h = 2166136261
+    n = len(name)
+    if n >= 8:
+        v = int.from_bytes(name[:8], "little")
+        t = int.from_bytes(name[-4:], "little")
+        h = ((h ^ v) * 16777619) & 0xFFFFFFFF
+        h = ((h ^ t) * 16777619) & 0xFFFFFFFF
+    elif n >= 4:
+        v = int.from_bytes(name[:4], "little")
+        t = int.from_bytes(name[-4:], "little")
+        h = ((h ^ v) * 16777619) & 0xFFFFFFFF
+        h = ((h ^ t) * 16777619) & 0xFFFFFFFF
+    else:
+        for b in name:
+            h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    h = ((h ^ n) * 16777619) & 0xFFFFFFFF
     return h
 
 
-def build_static_slots(entries, exact: bool):
+def build_static_slots(entries):
     size = 256
     slots = [0] * size
-    for idx, (name, value) in enumerate(entries):
-        nib = name.encode()
-        vib = value.encode()
-        h = fnv1a(nib)
-        if exact:
-            h ^= 0
-            h = (h * 16777619) & 0xFFFFFFFF
-            h = fnv1a(vib, h)
-        elif idx > 0:
-            # only first occurrence for name lookup
-            prev = entries[:idx]
-            if any(n == name for n, _ in prev):
-                continue
+    for idx, (name, _) in enumerate(entries):
+        if idx > 0 and any(n == name for n, _ in entries[:idx]):
+            continue
+        h = static_hash(name.encode())
         slot = h & (size - 1)
         while slots[slot] != 0:
             slot = (slot + 1) & (size - 1)
@@ -199,8 +218,7 @@ def build_static_slots(entries, exact: bool):
 def main():
     data, meta = parse_static()
     entries = parse_static_entries()
-    name_slots = build_static_slots(entries, False)
-    exact_slots = build_static_slots(entries, True)
+    name_slots = build_static_slots(entries)
     sym, symlen, dec = parse_huff()
     same_next = build_same_next(entries)
     _, _, _ = None, None, None
@@ -210,6 +228,7 @@ def main():
     for nb, code in re.findall(r"\{\s*(\d+)\s*,\s*0x([0-9A-Fa-f]+)U?\s*\}", m.group(1)):
         huff_syms.append((int(nb), int(code, 16)))
     huff_pack = build_huff_pack(huff_syms)
+    huff_pair = build_huff_pair(huff_syms)
     huff_trie, huff_root = build_huff_root_trie(huff_syms)
     header = b"""(anl 1
   (module anhttp3.tables)
@@ -228,30 +247,15 @@ def main():
     (return """
     body += lit(meta) + b"))\n\n"
     body += b"""  (fn static_name_slots
-    (doc "Open-addressed FNV-1a hash slots (256 x u32 LE) mapping field name to static index+1.")
+    (doc "Open-addressed hash slots (256 x u32 LE) mapping field name to static index+1.")
     (params) (ret string) (effects)
     (return """
     body += lit(name_slots) + b"))\n\n"
-    body += b"""  (fn static_exact_slots
-    (doc "Open-addressed FNV-1a hash slots (256 x u32 LE) mapping name/value to static index+1.")
-    (params) (ret string) (effects)
-    (return """
-    body += lit(exact_slots) + b"))\n\n"
     body += b"""  (fn static_same_next
     (doc "For each static table entry, index of the next entry with the same name or U64_MAX.")
     (params) (ret string) (effects)
     (return """
     body += lit(same_next) + b"))\n\n"
-    body += b"""  (fn huff_sym
-    (doc "Huffman encoder table: 257 little-endian u32 MSB-aligned codes.")
-    (params) (ret string) (effects)
-    (return """
-    body += lit(sym) + b"))\n\n"
-    body += b"""  (fn huff_len
-    (doc "Huffman encoder code lengths: 257 bytes, one per symbol.")
-    (params) (ret string) (effects)
-    (return """
-    body += lit(symlen) + b"))\n\n"
     body += b"""  (fn huff_pack
     (doc "Huffman encoder combined table: 257 little-endian u64 values (right-aligned code | nbits<<32).")
     (params) (ret string) (effects)
@@ -266,12 +270,7 @@ def main():
     (doc "Huffman decoder 12-bit peek table: 4096 u32 entries (sym1, sym2, bits, kind, node).")
     (params) (ret string) (effects)
     (return """
-    body += lit(huff_root) + b"))\n\n"
-    body += b"""  (fn huff_dec
-    (doc "Huffman decoder FSA: 257 states x 16 nibbles, 4 bytes per entry: fstate u16, flags u8, sym u8.")
-    (params) (ret string) (effects)
-    (return """
-    body += lit(dec) + b"))\n)\n"
+    body += lit(huff_root) + b"))\n)\n"
     (ROOT / "src" / "tables.anl").write_bytes(body)
     print("wrote src/tables.anl", len(data), len(meta), len(sym), len(symlen), len(dec))
 

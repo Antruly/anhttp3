@@ -41,7 +41,7 @@ DATA_BYTES = 16 * 1024 * 1024
 def run_one(binary, args, pin):
     cmd = []
     if pin:
-        cmd += ["taskset", "-c", "0"]
+        cmd += ["taskset", "-c", os.environ.get("BENCH_CPU", "0")]
     if os.path.exists("/usr/bin/time"):
         cmd += ["/usr/bin/time", "-f", "MAXRSS_KB %M"]
     cmd += [binary] + args
