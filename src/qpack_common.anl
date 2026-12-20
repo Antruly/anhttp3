@@ -133,9 +133,9 @@
   ;;   8      entry_count (live entries)
   ;;   9      head index (first live entry)
   ;;  16..    module-specific fields
-  ;;  64..    FIFO entry array, 8 u32 words per entry:
-  ;;          name_pin_lo, name_pin_hi, value_pin_lo, value_pin_hi,
-  ;;          name_len, value_len, entry_size, reserved
+  ;;  33..    FIFO entry array, 10 u32 words per entry:
+  ;;          name_pin_lo/hi, value_pin_lo/hi, name_buf_lo/hi, value_buf_lo/hi,
+  ;;          entry_size, owned_buf_flag
   ;; ------------------------------------------------------------------
 
 
@@ -146,7 +146,7 @@
     (params (h i64) (hard_max u64))
     (ret unit)
     (effects alloc)
-    (let ok (call vec_ensure h (const u64 128)))
+    (let ok (call vec_ensure h (const u64 43)))
     (drop ok)
     (call st_set64 h (const u64 0) hard_max)
     (call st_set64 h (const u64 2) (const u64 0))
@@ -154,6 +154,7 @@
     (call st_set64 h (const u64 6) (const u64 0))
     (call st_set h (const u64 8) (const u64 0))
     (call st_set h (const u64 9) (const u64 0))
+    (call st_set h (const u64 32) (const u64 0))
     (return (const unit)))
 
   (fn dt_count (inline) (params (h i64)) (ret u64) (effects alloc)
@@ -180,48 +181,55 @@
     (ret u64)
     (effects alloc)
     (let idx (add (call dt_head h) logical))
-    (return (add (const u64 64) (shl idx (const u64 3)))))
+    (return (add (const u64 33) (mul idx (const u64 10)))))
 
 
 
 
-
-  (fn dt_entry_size
-    (params (h i64) (logical u64))
-    (ret u64)
-    (effects alloc)
-    (let p (call dt_entry_pos h logical))
-    (return (call st_get h (add p (const u64 6)))))
 
   (fn dt_entry_name
     (params (h i64) (logical u64))
     (ret string)
     (effects alloc)
     (let p (call dt_entry_pos h logical))
-    (let lo (vec.get_u32 h p (const u32 0)))
-    (let hi (vec.get_u32 h (add p (const u64 1)) (const u32 0)))
-    (return (str.pinned (call handle_from lo hi))))
+    (return (str.pinned (cast wrap i64 (call st_get64 h p)))))
 
   (fn dt_entry_value
     (params (h i64) (logical u64))
     (ret string)
     (effects alloc)
     (let p (call dt_entry_pos h logical))
-    (let lo (vec.get_u32 h (add p (const u64 2)) (const u32 0)))
-    (let hi (vec.get_u32 h (add p (const u64 3)) (const u32 0)))
-    (return (str.pinned (call handle_from lo hi))))
+    (return (str.pinned (cast wrap i64 (call st_get64 h (add p (const u64 2)))))))
 
   (fn dt_unpin_entry
-    (params (h i64) (logical u64))
+    (inline)
+    (params (h i64) (p u64))
     (ret unit)
     (effects alloc)
-    (let p (call dt_entry_pos h logical))
-    (let nlo (vec.get_u32 h p (const u32 0)))
-    (let nhi (vec.get_u32 h (add p (const u64 1)) (const u32 0)))
-    (str.unpin (call handle_from nlo nhi))
-    (let vlo (vec.get_u32 h (add p (const u64 2)) (const u32 0)))
-    (let vhi (vec.get_u32 h (add p (const u64 3)) (const u32 0)))
-    (str.unpin (call handle_from vlo vhi))
+    (let npin (cast wrap i64 (call st_get64 h p)))
+    (str.unpin npin)
+    (let vpin (cast wrap i64 (call st_get64 h (add p (const u64 2)))))
+    (str.unpin vpin)
+    (if (ne (call st_get h (add p (const u64 9))) (const u64 0))
+      (do
+        (let nbuf (cast wrap i64 (call st_get64 h (add p (const u64 4)))))
+        (let vbuf (cast wrap i64 (call st_get64 h (add p (const u64 6)))))
+        (let pooling (ne (call st_get h (const u64 32)) (const u64 0)))
+        (if (ne nbuf (const i64 0))
+          (do
+            (let cur (call st_get_handle h (const u64 30)))
+            (if (and pooling (eq cur (const i64 0)))
+              (do (call st_set_handle h (const u64 30) nbuf))
+              (do (bytes.free nbuf))))
+          (do))
+        (if (ne vbuf (const i64 0))
+          (do
+            (let cur2 (call st_get_handle h (const u64 30)))
+            (if (and pooling (eq cur2 (const i64 0)))
+              (do (call st_set_handle h (const u64 30) vbuf))
+              (do (bytes.free vbuf))))
+          (do)))
+      (do))
     (return (const unit)))
 
   (fn dt_compact
@@ -231,14 +239,14 @@
     (let head (call dt_head h))
     (if (eq head (const u64 0)) (do (return (const unit))) (do))
     (let cnt (call dt_count h))
-    (let words (shl cnt (const u64 3)))
+    (let words (mul cnt (const u64 10)))
     (if (gt cnt (const u64 0))
       (do
-        (let ok (vec.copy_within_u32 h (const u64 64)
-                   (add (const u64 64) (shl head (const u64 3))) words))
+        (let ok (vec.copy_within_u32 h (const u64 33)
+                   (add (const u64 33) (mul head (const u64 10))) words))
         (drop ok))
       (do))
-    (let sl (vec.set_len_u32 h (add (const u64 64) words)))
+    (let sl (vec.set_len_u32 h (add (const u64 33) words)))
     (drop sl)
     (call st_set h (const u64 9) (const u64 0))
     (return (const unit)))
@@ -254,14 +262,9 @@
     (let oldest_abs (sub ic cnt))
     (if (ge oldest_abs min_abs) (do (return (const bool false))) (do))
     (let head (call dt_head h))
-    (let p (add (const u64 64) (shl head (const u64 3))))
-    (let esize (cast wrap u64 (vec.get_u32 h (add p (const u64 6)) (const u32 0))))
-    (let nlo (vec.get_u32 h p (const u32 0)))
-    (let nhi (vec.get_u32 h (add p (const u64 1)) (const u32 0)))
-    (str.unpin (call handle_from nlo nhi))
-    (let vlo (vec.get_u32 h (add p (const u64 2)) (const u32 0)))
-    (let vhi (vec.get_u32 h (add p (const u64 3)) (const u32 0)))
-    (str.unpin (call handle_from vlo vhi))
+    (let p (add (const u64 33) (mul head (const u64 10))))
+    (let esize (call st_get h (add p (const u64 8))))
+    (call dt_unpin_entry h p)
     (let bytes (call dt_bytes h))
     (let cnt2 (sub cnt (const u64 1)))
     (let head2 (add head (const u64 1)))
@@ -276,7 +279,7 @@
     (drop sb)
     (if (eq cnt2 (const u64 0))
       (do
-        (let sl (vec.set_len_u32 h (const u64 64)))
+        (let sl (vec.set_len_u32 h (const u64 33)))
         (drop sl))
       (do
         (if (gt head2 (const u64 128))
@@ -309,14 +312,9 @@
                 (if (ge oldest min_abs)
                   (do (set ok (const bool false)) (set go (const bool false)))
                   (do
-                    (let p (add (const u64 64) (shl head (const u64 3))))
-                    (let esize (cast wrap u64 (vec.get_u32 h (add p (const u64 6)) (const u32 0))))
-                    (let nlo (vec.get_u32 h p (const u32 0)))
-                    (let nhi (vec.get_u32 h (add p (const u64 1)) (const u32 0)))
-                    (str.unpin (call handle_from nlo nhi))
-                    (let vlo (vec.get_u32 h (add p (const u64 2)) (const u32 0)))
-                    (let vhi (vec.get_u32 h (add p (const u64 3)) (const u32 0)))
-                    (str.unpin (call handle_from vlo vhi))
+                    (let p (add (const u64 33) (mul head (const u64 10))))
+                    (let esize (call st_get h (add p (const u64 8))))
+                    (call dt_unpin_entry h p)
                     (set bytes (sub bytes esize))
                     (set cnt (sub cnt (const u64 1)))
                     (set head (add head (const u64 1)))
@@ -330,15 +328,15 @@
               (cast wrap u32 (shr bytes (const u64 32)))))
     (drop sb)
     (if (eq cnt (const u64 0))
-      (do (let sl (vec.set_len_u32 h (const u64 64))) (drop sl))
+      (do (let sl (vec.set_len_u32 h (const u64 33))) (drop sl))
       (do
         (if (gt head (const u64 128))
           (do (call dt_compact h)) (do))))
     (return ok))
 
   (fn dt_add_entry
-    (doc "Append a name/value entry, evicting as permitted by min_abs. Capacity check is performed by caller via dt_evict_to_fit.")
-    (params (h i64) (name string) (value string))
+    (doc "Append a name/value entry, evicting as permitted by min_abs. Capacity check is performed by caller via dt_evict_to_fit. nbuf/vbuf are optional owned bytes handles transferred to the entry.")
+    (params (h i64) (name string) (value string) (nbuf i64) (vbuf i64))
     (ret bool)
     (effects alloc)
     (let nl (str.len name))
@@ -347,23 +345,26 @@
     (let head (call dt_head h))
     (let cnt (call dt_count h))
     (let idx (add head cnt))
-    (let pos (add (const u64 64) (shl idx (const u64 3))))
-    (let need_len (add pos (const u64 8)))
+    (let pos (add (const u64 33) (mul idx (const u64 10))))
+    (let need_len (add pos (const u64 10)))
     (let setok (vec.set_len_u32 h need_len))
     (if (not setok)
       (do
-        (let rv (vec.reserve_u32 h need_len))
+        (let curcap (vec.capacity_u32 h))
+        (let ncap (shl curcap (const u64 1)))
+        (let rv (vec.reserve_u32 h (select (lt ncap need_len) need_len ncap)))
         (if (not rv) (do (return (const bool false))) (do))
         (let sl2 (vec.set_len_u32 h need_len))
         (if (not sl2) (do (return (const bool false))) (do)))
       (do))
     (let nhandle (str.pin name))
     (let vhandle (str.pin value))
-    (let s1 (vec.set_u32_2 h pos (call handle_to_lo nhandle) (call handle_to_hi nhandle)))
-    (let s2 (vec.set_u32_2 h (add pos (const u64 2)) (call handle_to_lo vhandle) (call handle_to_hi vhandle)))
-    (let s3 (vec.set_u32_2 h (add pos (const u64 4)) (cast wrap u32 nl) (cast wrap u32 vl)))
-    (let s4 (vec.set_u32_2 h (add pos (const u64 6)) (cast wrap u32 size) (const u32 0)))
-    (drop s1) (drop s2) (drop s3) (drop s4)
+    (call st_set64 h pos (cast wrap u64 nhandle))
+    (call st_set64 h (add pos (const u64 2)) (cast wrap u64 vhandle))
+    (call st_set64 h (add pos (const u64 4)) (cast wrap u64 nbuf))
+    (call st_set64 h (add pos (const u64 6)) (cast wrap u64 vbuf))
+    (call st_set h (add pos (const u64 8)) size)
+    (call st_set h (add pos (const u64 9)) (select (or (ne nbuf (const i64 0)) (ne vbuf (const i64 0))) (const u64 1) (const u64 0)))
     (call st_set h (const u64 8) (add cnt (const u64 1)))
     (let bytes (call dt_bytes h))
     (let nb (add bytes size))
@@ -440,10 +441,12 @@
     (ret unit)
     (effects alloc)
     (let cnt (call dt_count h))
+    (let pv (call st_get_handle h (const u64 30)))
     (let i (const u64 0))
     (while (lt i cnt)
       (do
-        (call dt_unpin_entry h i)
+        (let p (call dt_entry_pos h i))
+        (call dt_unpin_entry h p)
         (set i (add i (const u64 1)))))
     (call st_set h (const u64 8) (const u64 0))
     (call st_set64 h (const u64 6) (const u64 0))
@@ -546,6 +549,7 @@
     (ret string)
     (effects alloc)
     (let n (vec.len_u32 vh))
+    (if (eq n (const u64 0)) (do (return "")) (do))
     (let s (vec.slice_to_string_u32 vh (const u64 0) n))
     (vec.clear_u32 vh)
     (return s))

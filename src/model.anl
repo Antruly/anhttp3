@@ -212,14 +212,17 @@
     (let b (shl (cast wrap u64 hi) (const u64 32)))
     (return (cast wrap i64 (bor a b))))
 
+  ;; State-vector accessors used by connection/QPACK state layouts.  They use
+  ;; unchecked vec primitives: callers must keep the index within vec.len
+  ;; (layouts are pre-sized with vec_ensure/fill_u32).
   ;; Split u64 into two u32 words inside a u32 vector.
   (fn st_get64
     (inline)
     (params (h i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (let lo (cast wrap u64 (vec.get_u32 h idx (const u32 0))))
-    (let hi (cast wrap u64 (vec.get_u32 h (add idx (const u64 1)) (const u32 0))))
+    (let lo (cast wrap u64 (vec.get_u32_unchecked h idx)))
+    (let hi (cast wrap u64 (vec.get_u32_unchecked h (add idx (const u64 1)))))
     (return (bor lo (shl hi (const u64 32)))))
 
   (fn st_set64
@@ -227,8 +230,10 @@
     (params (h i64) (idx u64) (v u64))
     (ret unit)
     (effects alloc)
-    (let ok1 (vec.set_u32 h idx (cast wrap u32 (band v (const u64 4294967295)))))
-    (let ok2 (vec.set_u32 h (add idx (const u64 1)) (cast wrap u32 (shr v (const u64 32)))))
+    (let vlo (cast wrap u32 (band v (const u64 4294967295))))
+    (let vhi (cast wrap u32 (shr v (const u64 32))))
+    (let ok1 (vec.set_u32_unchecked h idx vlo))
+    (let ok2 (vec.set_u32_unchecked h (add idx (const u64 1)) vhi))
     (drop ok1) (drop ok2)
     (return (const unit)))
 
@@ -237,14 +242,14 @@
     (params (h i64) (idx u64))
     (ret u64)
     (effects alloc)
-    (return (cast wrap u64 (vec.get_u32 h idx (const u32 0)))))
+    (return (cast wrap u64 (vec.get_u32_unchecked h idx))))
 
   (fn st_set
     (inline)
     (params (h i64) (idx u64) (v u64))
     (ret unit)
     (effects alloc)
-    (let ok (vec.set_u32 h idx (cast wrap u32 v)))
+    (let ok (vec.set_u32_unchecked h idx (cast wrap u32 v)))
     (drop ok)
     (return (const unit)))
 
@@ -253,8 +258,8 @@
     (params (h i64) (idx u64))
     (ret i64)
     (effects alloc)
-    (let lo (vec.get_u32 h idx (const u32 0)))
-    (let hi (vec.get_u32 h (add idx (const u64 1)) (const u32 0)))
+    (let lo (vec.get_u32_unchecked h idx))
+    (let hi (vec.get_u32_unchecked h (add idx (const u64 1))))
     (return (call handle_from lo hi)))
 
   (fn st_set_handle
@@ -264,8 +269,8 @@
     (effects alloc)
     (let lo (call handle_to_lo vh))
     (let hi (call handle_to_hi vh))
-    (let ok1 (vec.set_u32 h idx lo))
-    (let ok2 (vec.set_u32 h (add idx (const u64 1)) hi))
+    (let ok1 (vec.set_u32_unchecked h idx lo))
+    (let ok2 (vec.set_u32_unchecked h (add idx (const u64 1)) hi))
     (drop ok1) (drop ok2)
     (return (const unit)))
 

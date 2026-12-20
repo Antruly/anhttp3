@@ -11,7 +11,8 @@
   (import "huffman.anl" (only huffman_decode huffman_decode_append))
   (import "qpack_common.anl"
     (only dt_init dt_count dt_head dt_bytes dt_insert_count dt_capacity dt_hard_max
-          dt_entry_name dt_entry_value dt_unpin_entry dt_evict_one dt_evict_to_fit
+          dt_entry_name dt_entry_value dt_entry_pos
+          dt_unpin_entry dt_evict_one dt_evict_to_fit
           dt_add_entry dt_rel_entry_logical dt_get_name_rel dt_get_value_rel
           dt_lookup_exact dt_lookup_name dt_free dt_max_abs
           static_count static_name static_value
@@ -32,7 +33,11 @@
   ;;  20..21 pending_vec_handle
   ;;  22..23 out_vec_handle
   ;;  24..25 bad_error_code
-  ;;  64..   dynamic table entries (see qpack_common)
+  ;;  26..27 decoder-stream cache pin
+  ;;  28..29 temporary owned Huffman buffer handle
+  ;;  30..31 single-slot pooled bytes buffer handle
+  ;;  32 pool-enabled flag
+  ;;  33..   dynamic table entries (see qpack_common)
   ;; ------------------------------------------------------------------
 
   (fn dec_bad_code (params (h i64)) (ret u64) (effects alloc)
@@ -48,7 +53,7 @@
     (params (max_capacity u64) (max_blocked u64))
     (ret i64)
     (effects alloc)
-    (let h (vec.new_u32 (const u64 256)))
+    (let h (vec.new_u32 (const u64 43)))
     (call dt_init h max_capacity)
     (call st_set64 h (const u64 10) (const u64 0))
     (call st_set h (const u64 12) max_blocked)
@@ -57,13 +62,13 @@
     (call st_set h (const u64 15) (const u64 0))
     (call st_set64 h (const u64 16) (const u64 18446744073709551615))
     (call st_set64 h (const u64 18) (const u64 0))
-    (let pv (vec.new_u32 (const u64 64)))
-    (call st_set_handle h (const u64 20) pv)
-    (let ov (vec.new_u32 (const u64 64)))
-    (call st_set_handle h (const u64 22) ov)
+    (call st_set_handle h (const u64 20) (const i64 0))
+    (call st_set_handle h (const u64 22) (const i64 0))
     (call st_set64 h (const u64 24) (const u64 0))
-    (call st_set h (const u64 26) (const u64 0))
-    (call st_set h (const u64 27) (const u64 0))
+    (call st_set_handle h (const u64 26) (const i64 0))
+    (call st_set_handle h (const u64 28) (const i64 0))
+    (call st_set_handle h (const u64 30) (const i64 0))
+    (call st_set h (const u64 32) (const u64 1))
     (return h))
 
   (fn qpack_dec_set_max_field_section_size
@@ -86,18 +91,27 @@
         (call st_set h (const u64 15) (const u64 0)))
       (do))
     (let pv (call st_get_handle h (const u64 20)))
-    (let pn (vec.len_u32 pv))
-    (let pi (const u64 0))
-    (while (lt pi pn)
+    (if (ne pv (const i64 0))
       (do
-        (call pending_unpin_at pv pi)
-        (set pi (add pi (const u64 8)))))
-    (vec.free_u32 pv)
+        (let pn (vec.len_u32 pv))
+        (let pi (const u64 0))
+        (while (lt pi pn)
+          (do
+            (call pending_release_at pv pi)
+            (set pi (add pi (const u64 8)))))
+        (vec.free_u32 pv))
+      (do))
     (let ov (call st_get_handle h (const u64 22)))
-    (vec.free_u32 ov)
-    (let shb (call st_get_handle h (const u64 26)))
-    (if (ne shb (const i64 0)) (do (bytes.free shb)) (do))
+    (if (ne ov (const i64 0)) (do (vec.free_u32 ov)) (do))
     (call dt_free h)
+    (let pooled (call st_get_handle h (const u64 30)))
+    (if (ne pooled (const i64 0))
+      (do (bytes.free pooled) (call st_set_handle h (const u64 30) (const i64 0)))
+      (do))
+    (let chc (call st_get_handle h (const u64 26)))
+    (if (ne chc (const i64 0))
+      (do (str.unpin chc) (call st_set_handle h (const u64 26) (const i64 0)))
+      (do))
     (vec.free_u32 h)
     (return (const unit)))
 
@@ -106,12 +120,6 @@
     (ret u64)
     (effects alloc)
     (return (call dt_insert_count h)))
-
-  (fn qpack_dec_capacity
-    (params (h i64))
-    (ret u64)
-    (effects alloc)
-    (return (call dt_capacity h)))
 
   ;; ------------------------------------------------------------------
   ;; Pending blocked section records in a u32 vector: 8 words per record
@@ -141,28 +149,49 @@
     (let hi (vec.get_u32 vh (add idx (const u64 3)) (const u32 0)))
     (return (call handle_from lo hi)))
 
-  (fn pending_unpin_at
+  (fn pending_release_at
     (params (vh i64) (idx u64))
     (ret unit)
     (effects alloc)
     (str.unpin (call pending_pin_handle_at vh idx))
+    (let clo (vec.get_u32 vh (add idx (const u64 4)) (const u32 0)))
+    (let chi (vec.get_u32 vh (add idx (const u64 5)) (const u32 0)))
+    (let cb (call handle_from clo chi))
+    (if (ne cb (const i64 0)) (do (bytes.free cb)) (do))
     (return (const unit)))
 
   (fn pending_store
     (params (vh i64) (stream_id u64) (block string))
     (ret bool)
     (effects alloc)
-    (let pin (str.pin block))
-    (let p1 (vec.push_u32 vh (cast wrap u32 (band stream_id (const u64 4294967295)))))
-    (let p2 (vec.push_u32 vh (cast wrap u32 (shr stream_id (const u64 32)))))
-    (let p3 (vec.push_u32 vh (call handle_to_lo pin)))
-    (let p4 (vec.push_u32 vh (call handle_to_hi pin)))
+    (let blen (str.len block))
+    (let cb (bytes.new (add blen (const u64 1))))
+    (let cok (bytes.append_range cb block (const u64 0) blen))
+    (if (not cok)
+      (do (bytes.free cb) (return (const bool false)))
+      (do))
+    (let view (bytes.as_string cb (const u64 0) blen))
+    (let pin (str.pin view))
+    (let start (vec.len_u32 vh))
+    (let p1 (vec.append_u32_6 vh
+              (cast wrap u32 (band stream_id (const u64 4294967295)))
+              (cast wrap u32 (shr stream_id (const u64 32)))
+              (call handle_to_lo pin) (call handle_to_hi pin)
+              (call handle_to_lo cb) (call handle_to_hi cb)))
+    (if (not p1)
+      (do (str.unpin pin) (bytes.free cb) (return (const bool false)))
+      (do))
     (let z (const u32 0))
-    (let p5 (vec.push_u32 vh z))
-    (let p6 (vec.push_u32 vh z))
-    (let p7 (vec.push_u32 vh z))
-    (let p8 (vec.push_u32 vh z))
-    (return (and p1 (and p2 (and p3 (and p4 (and p5 (and p6 (and p7 p8)))))))))
+    (let p2 (vec.append_u32_2 vh z z))
+    (if (not p2)
+      (do
+        (str.unpin pin)
+        (bytes.free cb)
+        (let rl (vec.set_len_u32 vh start))
+        (drop rl)
+        (return (const bool false)))
+      (do))
+    (return (const bool true)))
 
   (fn pending_get
     (params (vh i64) (idx u64))
@@ -174,18 +203,13 @@
     (params (vh i64) (idx u64))
     (ret unit)
     (effects alloc)
-    (call pending_unpin_at vh idx)
+    (call pending_release_at vh idx)
     (let n (vec.len_u32 vh))
     (let last (sub n (const u64 8)))
     (if (lt idx last)
       (do
-        (let j (const u64 0))
-        (while (lt j (const u64 8))
-          (do
-            (let v (vec.get_u32 vh (add last j) (const u32 0)))
-            (let ok (vec.set_u32 vh (add idx j) v))
-            (drop ok)
-            (set j (add j (const u64 1))))))
+        (let cp (vec.copy_within_u32 vh idx last (const u64 8)))
+        (drop cp))
       (do))
     (let sl (vec.set_len_u32 vh last))
     (drop sl)
@@ -195,35 +219,52 @@
   ;; Field string decoder: H bit + 7-bit prefixed length + bytes
   ;; ------------------------------------------------------------------
 
-  ;; Decode a Huffman string into an owned string using a reusable scratch
-  ;; bytes buffer stored in decoder state (words 26..27).
-  (fn dec_huff_owned
+  ;; Decode a Huffman string into a fresh owned bytes buffer; returns its
+  ;; handle (0 on failure).  The buffer can be released with bytes.free.
+  (fn dec_huff_buf
     (params (h i64) (s string) (off u64) (len u64))
-    (ret buf_result)
+    (ret i64)
     (effects alloc)
-    (let sb (call st_get_handle h (const u64 26)))
-    (let sb2 sb)
-    (if (eq sb2 (const i64 0))
+    (let maxout (add (shr (mul len (const u64 13)) (const u64 3)) (const u64 16)))
+    (let hb (call st_get_handle h (const u64 30)))
+    (if (ne hb (const i64 0))
       (do
-        (set sb2 (bytes.new (const u64 256)))
-        (call st_set_handle h (const u64 26) sb2))
-      (do))
-    (let tr (bytes.truncate sb2 (const u64 0)))
-    (drop tr)
-    (let ok (call huffman_decode_append sb2 s off len))
+        (call st_set_handle h (const u64 30) (const i64 0))
+        (let trp (bytes.truncate hb (const u64 0)))
+        (drop trp))
+      (do (set hb (bytes.new maxout))))
+    (let ok (call huffman_decode_append hb s off len))
     (if ok
-      (do
-        (let dlen (bytes.len sb2))
-        (let out (bytes.slice_to_string sb2 (const u64 0) dlen))
-        (return (make buf_result (field ok (const bool true)) (field data out))))
-      (do (return (make buf_result (field ok (const bool false)) (field data ""))))))
+      (do (return hb))
+      (do (bytes.free hb) (return (const i64 0)))))
 
+  (fn clone_buf_pool
+    (params (h i64) (s string))
+    (ret i64)
+    (effects alloc)
+    (let n (str.len s))
+    (let hb (call st_get_handle h (const u64 30)))
+    (if (ne hb (const i64 0))
+      (do
+        (call st_set_handle h (const u64 30) (const i64 0))
+        (let trp (bytes.truncate hb (const u64 0)))
+        (drop trp))
+      (do (set hb (bytes.new (add n (const u64 16))))))
+    (let ok (bytes.append_range hb s (const u64 0) n))
+    (if ok
+      (do (return hb))
+      (do (bytes.free hb) (return (const i64 0)))))
+
+  ;; Read a QPACK string (Huffman flag + 7-bit length). status 0 incomplete,
+  ;; 1 ok, 2 error. When Huffman-decoded, the owned buffer handle is placed in
+  ;; state slot 28..29 (0 for a non-Huffman view into s).
   (fn qpack_read_string
     (inline)
     (doc "Read a QPACK string (Huffman flag + 7-bit length). status 0 incomplete, 1 ok, 2 error.")
     (params (h i64) (s string) (off u64) (limit u64))
     (ret str_result)
     (effects alloc)
+    (call st_set_handle h (const u64 28) (const i64 0))
     (if (ge off limit)
       (do
         (return (make str_result (field status (const i64 0)) (field err (const u64 0))
@@ -249,17 +290,16 @@
     (let nxt (add lpos lval))
     (if (ne hbit (const u64 0))
       (do
-        (let hr (call dec_huff_owned h s lpos lval))
-        (let hok (get hr ok))
-        (let hdata (get hr data))
-        (drop hr)
-        (if hok
-          (do
-            (return (make str_result (field status (const i64 1)) (field err (const u64 0))
-                      (field data hdata) (field pos nxt))))
+        (let vb (call dec_huff_buf h s lpos lval))
+        (if (eq vb (const i64 0))
           (do
             (return (make str_result (field status (const i64 2))
-                      (field err (call err_qpack_decompression)) (field data "") (field pos off))))))
+                      (field err (call err_qpack_decompression)) (field data "") (field pos off))))
+          (do
+            (call st_set_handle h (const u64 28) vb)
+            (let hdata (bytes.as_string vb (const u64 0) (bytes.len vb)))
+            (return (make str_result (field status (const i64 1)) (field err (const u64 0))
+                      (field data hdata) (field pos nxt))))))
       (do))
     (return (make str_result (field status (const i64 1)) (field err (const u64 0))
               (field data (str.slice s lpos lval)) (field pos nxt))))
@@ -738,6 +778,12 @@
     (ret unit)
     (effects alloc)
     (let ov (call st_get_handle h (const u64 22)))
+    (if (eq ov (const i64 0))
+      (do
+        (let nov (vec.new_u32 (const u64 8)))
+        (call st_set_handle h (const u64 22) nov)
+        (set ov nov))
+      (do))
     (let ok (call qv_put_int ov (const u64 128) stream_id (const u64 7)))
     (drop ok)
     (let written (call st_get64 h (const u64 10)))
@@ -788,6 +834,12 @@
                       (field body "") (field hdr_count (const u64 0)) (field ric ric))))
           (do))
         (let pv (call st_get_handle h (const u64 20)))
+        (if (eq pv (const i64 0))
+          (do
+            (let npv (vec.new_u32 (const u64 8)))
+            (call st_set_handle h (const u64 20) npv)
+            (set pv npv))
+          (do))
         (let existing (call pending_find pv stream_id))
         (if (ne existing (const u64 18446744073709551615))
           (do
@@ -828,9 +880,9 @@
     (return (make qpack_result (field status st) (field err er)
               (field body "") (field hdr_count hc) (field ric ric))))
 
-  (fn qpack_dec_resume
-    (doc "Resume decoding a blocked stream section. Returns qp_ok, qp_blocked or qp_err (err=0 when no pending section).")
-    (params (h i64) (stream_id u64) (spans i64))
+  (fn qpack_dec_resume_into
+    (doc "Resume decoding a blocked stream section into caller bytes buffer hb; result.body is a view valid until hb is modified.")
+    (params (h i64) (stream_id u64) (spans i64) (hb i64))
     (ret qpack_result)
     (effects alloc)
     (let pv (call st_get_handle h (const u64 20)))
@@ -841,7 +893,6 @@
         (return (make qpack_result (field status (call qp_err)) (field err (const u64 0))
                   (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0))))) (do))
     (let block (call pending_get pv idx))
-    (let hb (bytes.new (add (shl (str.len block) (const u64 1)) (const u64 64))))
     (let res (call dec_decode_block h stream_id block spans hb))
     (let st (get res status))
     (let er (get res err))
@@ -851,22 +902,46 @@
     (drop res)
     (if (eq st (call qp_blocked))
       (do
-        (bytes.free hb)
         (return (make qpack_result (field status (call qp_blocked)) (field err (const u64 0))
                   (field body "") (field hdr_count (const u64 0)) (field ric ric)))) (do))
     (call pending_remove pv idx)
     (call st_set h (const u64 13) (sub (call st_get h (const u64 13)) (const u64 1)))
+    (if (eq (vec.len_u32 pv) (const u64 0))
+      (do (vec.free_u32 pv) (call st_set_handle h (const u64 20) (const i64 0)))
+      (do))
     (if (eq st (call qp_ok))
       (do
-        (let body (bytes.take_string hb))
-        (bytes.free hb)
+        (let body (bytes.as_string hb (const u64 0) (bytes.len hb)))
         (if (gt ric (const u64 0)) (do (call dec_emit_ack h stream_id ric)) (do))
         (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
                   (field body body) (field hdr_count hc) (field ric ric)))) (do))
     (drop bodyv)
-    (bytes.free hb)
     (return (make qpack_result (field status (call qp_err)) (field err er)
               (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)))))
+
+  (fn qpack_dec_resume
+    (doc "Resume decoding a blocked stream section. Returns qp_ok, qp_blocked or qp_err (err=0 when no pending section).")
+    (params (h i64) (stream_id u64) (spans i64))
+    (ret qpack_result)
+    (effects alloc)
+    (let hb (bytes.new (const u64 128)))
+    (let res (call qpack_dec_resume_into h stream_id spans hb))
+    (let st (get res status))
+    (let er (get res err))
+    (let bodyv (get res body))
+    (let hc (get res hdr_count))
+    (let ric (get res ric))
+    (drop res)
+    (if (eq st (call qp_ok))
+      (do
+        (let body (bytes.take_string hb))
+        (bytes.free hb)
+        (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
+                  (field body body) (field hdr_count hc) (field ric ric)))) (do))
+    (drop bodyv)
+    (bytes.free hb)
+    (return (make qpack_result (field status st) (field err er)
+              (field body "") (field hdr_count hc) (field ric ric))))
 
   (fn qpack_dec_cancel_stream
     (doc "Send a Stream Cancellation and discard any pending blocked section for stream_id.")
@@ -874,6 +949,12 @@
     (ret unit)
     (effects alloc)
     (let ov (call st_get_handle h (const u64 22)))
+    (if (eq ov (const i64 0))
+      (do
+        (let nov (vec.new_u32 (const u64 8)))
+        (call st_set_handle h (const u64 22) nov)
+        (set ov nov))
+      (do))
     (let ok (call qv_put_int ov (const u64 64) stream_id (const u64 6)))
     (drop ok)
     (let pv (call st_get_handle h (const u64 20)))
@@ -881,7 +962,10 @@
     (if (ne idx (const u64 18446744073709551615))
       (do
         (call pending_remove pv idx)
-        (call st_set h (const u64 13) (sub (call st_get h (const u64 13)) (const u64 1))))
+        (call st_set h (const u64 13) (sub (call st_get h (const u64 13)) (const u64 1)))
+        (if (eq (vec.len_u32 pv) (const u64 0))
+          (do (vec.free_u32 pv) (call st_set_handle h (const u64 20) (const i64 0)))
+          (do)))
       (do))
     (return (const unit)))
 
@@ -895,12 +979,64 @@
     (let ic (call dt_insert_count h))
     (if (lt written ic)
       (do
+        (if (eq ov (const i64 0))
+          (do
+            (let nov (vec.new_u32 (const u64 8)))
+            (call st_set_handle h (const u64 22) nov)
+            (set ov nov))
+          (do))
         (let inc (sub ic written))
         (let ok (call qv_put_int ov (const u64 0) inc (const u64 6)))
         (drop ok)
         (call st_set64 h (const u64 10) ic))
       (do))
-    (return (call qv_take_string ov)))
+    (if (eq ov (const i64 0)) (do (return "")) (do))
+    (let qn (vec.len_u32 ov))
+    (if (eq qn (const u64 0))
+      (do
+        (vec.free_u32 ov)
+        (call st_set_handle h (const u64 22) (const i64 0))
+        (return ""))
+      (do))
+    (if (eq qn (const u64 1))
+      (do
+        (let bt1 (vec.get_u32 ov (const u64 0) (const u32 0)))
+        (vec.free_u32 ov)
+        (call st_set_handle h (const u64 22) (const i64 0))
+        (let btab "\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\t\n\u{b}\u{c}\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ")
+        (return (str.slice btab (cast wrap u64 bt1) (const u64 1))))
+      (do))
+    (let cacheh (call st_get_handle h (const u64 26)))
+    (if (ne cacheh (const i64 0))
+      (do
+        (let cs (str.pinned cacheh))
+        (if (eq (str.len cs) qn)
+          (do
+            (let qi (const u64 0))
+            (let same (const bool true))
+            (while (and same (lt qi qn))
+              (do
+                (if (ne (cast wrap u32 (str.byte_at cs qi))
+                        (vec.get_u32 ov qi (const u32 0)))
+                  (do (set same (const bool false)))
+                  (do))
+                (set qi (add qi (const u64 1)))))
+            (if same
+              (do
+                (vec.free_u32 ov)
+                (call st_set_handle h (const u64 22) (const i64 0))
+                (return cs))
+              (do)))
+          (do)))
+      (do))
+    (let out (call qv_take_string ov))
+    (vec.free_u32 ov)
+    (call st_set_handle h (const u64 22) (const i64 0))
+    (if (ne cacheh (const i64 0))
+      (do (str.unpin cacheh)) (do))
+    (let nh (str.pin out))
+    (call st_set_handle h (const u64 26) nh)
+    (return out))
 
   ;; ------------------------------------------------------------------
   ;; Encoder stream instruction parsing
@@ -948,11 +1084,36 @@
     (let li (call dt_rel_entry_logical h rel))
     (let name (call dt_entry_name h li))
     (let value (call dt_entry_value h li))
+    (let ep (call dt_entry_pos h li))
+    (let snbuf (cast wrap i64 (call st_get64 h (add ep (const u64 4)))))
+    (let svbuf (cast wrap i64 (call st_get64 h (add ep (const u64 6)))))
+    (let nbuf (const i64 0))
+    (let vbuf (const i64 0))
+    (if (ne snbuf (const i64 0))
+      (do
+        (let nb (call clone_buf_pool h name))
+        (if (eq nb (const i64 0)) (do (return (call es_err))) (do))
+        (set nbuf nb)
+        (set name (bytes.as_string nb (const u64 0) (bytes.len nb))))
+      (do))
+    (if (ne svbuf (const i64 0))
+      (do
+        (let vb (call clone_buf_pool h value))
+        (if (eq vb (const i64 0))
+          (do
+            (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do))
+            (return (call es_err)))
+          (do))
+        (set vbuf vb)
+        (set value (bytes.as_string vb (const u64 0) (bytes.len vb))))
+      (do))
     (let need (add (add (str.len name) (str.len value)) (const u64 32)))
     (if (not (call dt_evict_to_fit h need (call dt_max_abs)))
-      (do (return (call es_err))) (do))
-    (if (not (call dt_add_entry h name value))
-      (do (return (call es_err))) (do))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
+    (if (not (call dt_add_entry h name value nbuf vbuf))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
     (return (cast wrap i64 (sub npos pos))))
 
   (fn es_parse_insert_literal
@@ -971,13 +1132,15 @@
     (if (eq nst (const i64 2)) (do (return (call es_err))) (do))
     (if (gt nlen (sub limit nstart)) (do (return (const i64 0))) (do))
     (let name "")
+    (let nbuf (const i64 0))
     (if hname
       (do
-        (let hr (call dec_huff_owned h s nstart nlen))
-        (let hok (get hr ok))
-        (let hdata (get hr data))
-        (drop hr)
-        (if hok (do (set name hdata)) (do (return (call es_err)))))
+        (let nb (call dec_huff_buf h s nstart nlen))
+        (if (eq nb (const i64 0))
+          (do (return (call es_err)))
+          (do
+            (set nbuf nb)
+            (set name (bytes.as_string nb (const u64 0) (bytes.len nb))))))
       (do (set name (str.slice s nstart nlen))))
     (let vpos0 (add nstart nlen))
     (let vr (call qpack_read_string h s vpos0 limit))
@@ -985,13 +1148,21 @@
     (let value (get vr data))
     (let vpos (get vr pos))
     (drop vr)
-    (if (eq vst (const i64 0)) (do (return (const i64 0))) (do))
-    (if (eq vst (const i64 2)) (do (return (call es_err))) (do))
+    (let vbuf (call st_get_handle h (const u64 28)))
+    (call st_set_handle h (const u64 28) (const i64 0))
+    (if (eq vst (const i64 0))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (const i64 0)))
+      (do))
+    (if (eq vst (const i64 2))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
     (let need (add (add (str.len name) (str.len value)) (const u64 32)))
     (if (not (call dt_evict_to_fit h need (call dt_max_abs)))
-      (do (return (call es_err))) (do))
-    (if (not (call dt_add_entry h name value))
-      (do (return (call es_err))) (do))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
+    (if (not (call dt_add_entry h name value nbuf vbuf))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
     (return (cast wrap i64 (sub vpos pos))))
 
   (fn es_parse_insert_name_ref
@@ -1009,6 +1180,7 @@
     (if (eq ist (const i64 0)) (do (return (const i64 0))) (do))
     (if (eq ist (const i64 2)) (do (return (call es_err))) (do))
     (let name "")
+    (let nbuf (const i64 0))
     (if tstatic
       (do
         (if (lt idx (call static_count))
@@ -1017,20 +1189,39 @@
       (do
         (let cnt (call dt_count h))
         (if (lt idx cnt)
-          (do (set name (call dt_get_name_rel h idx)))
+          (do
+            (let li (call dt_rel_entry_logical h idx))
+            (set name (call dt_entry_name h li))
+            (let ep (call dt_entry_pos h li))
+            (let snbuf (cast wrap i64 (call st_get64 h (add ep (const u64 4)))))
+            (if (ne snbuf (const i64 0))
+              (do
+                (let nb (call clone_buf_pool h name))
+                (if (eq nb (const i64 0)) (do (return (call es_err))) (do))
+                (set nbuf nb)
+                (set name (bytes.as_string nb (const u64 0) (bytes.len nb))))
+              (do)))
           (do (return (call es_err))))))
     (let vr (call qpack_read_string h s ipos limit))
     (let vst (get vr status))
     (let value (get vr data))
     (let vpos (get vr pos))
     (drop vr)
-    (if (eq vst (const i64 0)) (do (return (const i64 0))) (do))
-    (if (eq vst (const i64 2)) (do (return (call es_err))) (do))
+    (let vbuf (call st_get_handle h (const u64 28)))
+    (call st_set_handle h (const u64 28) (const i64 0))
+    (if (eq vst (const i64 0))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (const i64 0)))
+      (do))
+    (if (eq vst (const i64 2))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
     (let need (add (add (str.len name) (str.len value)) (const u64 32)))
     (if (not (call dt_evict_to_fit h need (call dt_max_abs)))
-      (do (return (call es_err))) (do))
-    (if (not (call dt_add_entry h name value))
-      (do (return (call es_err))) (do))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
+    (if (not (call dt_add_entry h name value nbuf vbuf))
+      (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (call es_err)))
+      (do))
     (return (cast wrap i64 (sub vpos pos))))
 
   (fn es_parse_buffer
