@@ -81,6 +81,90 @@ def parse_huff():
     return bytes(sym_bytes), bytes(len_bytes), bytes(dec)
 
 
+def build_same_next(entries):
+    by_name = {}
+    for idx, (name, _) in enumerate(entries):
+        by_name.setdefault(name, []).append(idx)
+    out = [0xFFFFFFFF] * len(entries)
+    for idxs in by_name.values():
+        for a, b in zip(idxs, idxs[1:]):
+            out[a] = b
+    return b"".join(struct.pack("<I", v) for v in out)
+
+
+def build_huff_root_trie(syms):
+    # Build binary prefix trie; nodes are internal node ids.
+    nodes = []  # list of [c0,c1], child is ('leaf', sym) or int node id
+    nodes.append([None, None])
+    for sym, (nb, code) in enumerate(syms):
+        node = 0
+        for k in range(nb):
+            bit = (code >> (31 - k)) & 1
+            last = (k == nb - 1)
+            if last:
+                assert nodes[node][bit] is None, (sym, k)
+                nodes[node][bit] = ("leaf", sym)
+            else:
+                nxt = nodes[node][bit]
+                if nxt is None:
+                    nxt = len(nodes)
+                    nodes[node][bit] = nxt
+                    nodes.append([None, None])
+                else:
+                    assert not isinstance(nxt, tuple), (sym, k)
+                node = nxt
+    assert len(nodes) < 0x7000
+    # Trie table
+    tbytes = bytearray()
+    for nd in nodes:
+        vals = []
+        for ch in nd:
+            assert ch is not None
+            if isinstance(ch, tuple):
+                vals.append(0x8000 | ch[1])
+            else:
+                vals.append(ch)
+        tbytes += struct.pack("<HH", vals[0], vals[1])
+    # Root table for 12-bit peek
+    rbytes = bytearray()
+    for v in range(4096):
+        node = 0
+        consumed = 0
+        syms = []
+        c_last = 0
+        while consumed < 12:
+            bit = (v >> (11 - consumed)) & 1
+            consumed += 1
+            ch = nodes[node][bit]
+            if isinstance(ch, tuple):
+                sym = ch[1]
+                syms.append(sym)
+                node = 0
+                c_last = consumed
+            else:
+                node = ch
+        if len(syms) == 0:
+            assert not isinstance(node, tuple)
+            entry = (node & 0xFFFF) | (3 << 21)
+        elif len(syms) == 1:
+            assert syms[0] != 256
+            entry = (syms[0] & 0xFF) | (c_last << 16) | (1 << 21)
+        else:
+            assert len(syms) == 2 and syms[0] != 256 and syms[1] != 256
+            entry = ((syms[0] & 0xFF) | ((syms[1] & 0xFF) << 8)
+                     | (c_last << 16) | (2 << 21))
+        rbytes += struct.pack("<I", entry)
+    return bytes(tbytes), bytes(rbytes)
+
+
+def build_huff_pack(syms):
+    out = bytearray()
+    for nb, code in syms:
+        lsb = code >> (32 - nb) if nb < 32 else code
+        out += struct.pack("<IB", lsb, nb)
+    return bytes(out)
+
+
 def fnv1a(data: bytes, seed=2166136261) -> int:
     h = seed
     for b in data:
@@ -118,6 +202,15 @@ def main():
     name_slots = build_static_slots(entries, False)
     exact_slots = build_static_slots(entries, True)
     sym, symlen, dec = parse_huff()
+    same_next = build_same_next(entries)
+    _, _, _ = None, None, None
+    huff_syms = []
+    src = (NG / "nghttp3_qpack_huffman_data.c").read_text()
+    m = re.search(r"huffman_sym_table\[\] = \{(.*?)\n\};", src, re.S)
+    for nb, code in re.findall(r"\{\s*(\d+)\s*,\s*0x([0-9A-Fa-f]+)U?\s*\}", m.group(1)):
+        huff_syms.append((int(nb), int(code, 16)))
+    huff_pack = build_huff_pack(huff_syms)
+    huff_trie, huff_root = build_huff_root_trie(huff_syms)
     header = b"""(anl 1
   (module anhttp3.tables)
 
@@ -144,6 +237,11 @@ def main():
     (params) (ret string) (effects)
     (return """
     body += lit(exact_slots) + b"))\n\n"
+    body += b"""  (fn static_same_next
+    (doc "For each static table entry, index of the next entry with the same name or U64_MAX.")
+    (params) (ret string) (effects)
+    (return """
+    body += lit(same_next) + b"))\n\n"
     body += b"""  (fn huff_sym
     (doc "Huffman encoder table: 257 little-endian u32 MSB-aligned codes.")
     (params) (ret string) (effects)
@@ -154,6 +252,21 @@ def main():
     (params) (ret string) (effects)
     (return """
     body += lit(symlen) + b"))\n\n"
+    body += b"""  (fn huff_pack
+    (doc "Huffman encoder combined table: 257 little-endian u64 values (right-aligned code | nbits<<32).")
+    (params) (ret string) (effects)
+    (return """
+    body += lit(huff_pack) + b"))\n\n"
+    body += b"""  (fn huff_trie
+    (doc "Huffman decoder binary trie: internal nodes, each two u16 children (high bit = leaf sym).")
+    (params) (ret string) (effects)
+    (return """
+    body += lit(huff_trie) + b"))\n\n"
+    body += b"""  (fn huff_root
+    (doc "Huffman decoder 12-bit peek table: 4096 u32 entries (sym1, sym2, bits, kind, node).")
+    (params) (ret string) (effects)
+    (return """
+    body += lit(huff_root) + b"))\n\n"
     body += b"""  (fn huff_dec
     (doc "Huffman decoder FSA: 257 states x 16 nibbles, 4 bytes per entry: fstate u16, flags u8, sym u8.")
     (params) (ret string) (effects)

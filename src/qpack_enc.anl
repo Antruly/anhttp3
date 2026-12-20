@@ -8,7 +8,7 @@
           st_get st_set st_get64 st_set64 st_get_handle st_set_handle
           vec_ensure udiv put_prefixed_int))
   (import "huffman.anl"
-    (only huffman_encoded_len huffman_encode))
+    (only huffman_encoded_len huffman_encode huffman_encode_append))
   (import "qpack_common.anl"
     (only dt_init dt_count dt_bytes dt_insert_count dt_capacity dt_hard_max
           dt_entry_name dt_entry_value dt_evict_one dt_evict_to_fit
@@ -150,17 +150,21 @@
     (ret bool)
     (effects alloc)
     (let n (str.len s))
-    (let hl (call huffman_encoded_len s (const u64 0) n))
-    (if (and allow_huff (lt hl n))
+    (if allow_huff
       (do
-        (let enc (call huffman_encode s (const u64 0) n))
-        (let hok1 (call put_prefixed_int hb (const u32 128) hl (const u64 7)))
-        (let hok2 (bytes.append_str hb enc))
-        (return (and hok1 hok2)))
-      (do
-        (let rok1 (call put_prefixed_int hb (const u32 0) n (const u64 7)))
-        (let rok2 (bytes.append_str hb s))
-        (return (and rok1 rok2)))))
+        (let hl (call huffman_encoded_len s (const u64 0) n))
+        (if (lt hl n)
+          (do
+            (let hok1 (call put_prefixed_int hb (const u32 128) hl (const u64 7)))
+            (if hok1
+              (do (return (call huffman_encode_append hb s (const u64 0) n)))
+              (do (return (const bool false)))))
+          (do)))
+      (do))
+    (let rok1 (call put_prefixed_int hb (const u32 0) n (const u64 7)))
+    (if rok1
+      (do (return (bytes.append_str hb s)))
+      (do (return (const bool false)))))
 
   (fn enc_qv_put_str
     (params (vh i64) (s string) (allow_huff bool))
@@ -201,17 +205,21 @@
     (ret bool)
     (effects alloc)
     (let n (str.len name))
-    (let hl (call huffman_encoded_len name (const u64 0) n))
-    (if (and allow_huff (lt hl n))
+    (if allow_huff
       (do
-        (let enc (call huffman_encode name (const u64 0) n))
-        (let hok1 (call put_prefixed_int hb (const u32 40) hl (const u64 3)))
-        (let hok2 (bytes.append_str hb enc))
-        (return (and hok1 hok2)))
-      (do
-        (let rok1 (call put_prefixed_int hb (const u32 32) n (const u64 3)))
-        (let rok2 (bytes.append_str hb name))
-        (return (and rok1 rok2)))))
+        (let hl (call huffman_encoded_len name (const u64 0) n))
+        (if (lt hl n)
+          (do
+            (let hok1 (call put_prefixed_int hb (const u32 40) hl (const u64 3)))
+            (if hok1
+              (do (return (call huffman_encode_append hb name (const u64 0) n)))
+              (do (return (const bool false)))))
+          (do)))
+      (do))
+    (let rok1 (call put_prefixed_int hb (const u32 32) n (const u64 3)))
+    (if rok1
+      (do (return (bytes.append_str hb name)))
+      (do (return (const bool false)))))
 
   ;; ------------------------------------------------------------------
   ;; Encoder stream insertion primitives (also used by tests to reproduce
@@ -506,8 +514,7 @@
                   (do (set ok (call put_prefixed_int hb (const u32 0) (sub base ric) (const u64 7))))
                   (do (set ok (call put_prefixed_int hb (const u32 128) (sub (sub ric base) (const u64 1)) (const u64 7))))))
               (do))))))
-    (let lbytes (bytes.to_string lines))
-    (bytes.free lines)
+    (let lbytes (bytes.take_string lines))
     (if ok (do (set ok (bytes.append_str hb lbytes))) (do))
     (let block (bytes.take_string hb))
     (bytes.free hb)

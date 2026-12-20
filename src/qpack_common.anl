@@ -6,7 +6,7 @@
           handle_to_lo handle_to_hi handle_from
           st_get st_set st_get64 st_set64 st_get_handle st_set_handle
           vec_ensure))
-  (import "tables.anl" (only static_data static_meta))
+  (import "tables.anl" (only static_data static_meta static_name_slots static_exact_slots static_same_next))
 
   ;; ------------------------------------------------------------------
   ;; QPACK static table (RFC 9204 Appendix A, 99 entries, index 0..98)
@@ -42,17 +42,38 @@
     (let vlen (band (shr packed (const u64 16)) (const u64 65535)))
     (return (str.slice data voff vlen)))
 
+  (fn fnv1a_bytes
+    (doc "FNV-1a 32-bit hash of a string, continuing from seed.")
+    (params (s string) (seed u64))
+    (ret u64)
+    (effects)
+    (let h (band seed (const u64 4294967295)))
+    (let n (str.len s))
+    (let i (const u64 0))
+    (while (lt i n)
+      (do
+        (let b (cast wrap u64 (str.byte_at s i)))
+        (set h (band (mul (bxor h b) (const u64 16777619)) (const u64 4294967295)))
+        (set i (add i (const u64 1)))))
+    (return h))
+
   (fn static_lookup_name
     (doc "First static table index (0..98) with this name, or U64_MAX.")
     (params (name string))
     (ret u64)
     (effects alloc)
-    (let i (const u64 0))
-    (while (lt i (const u64 99))
+    (let slots (call static_name_slots))
+    (let h (call fnv1a_bytes name (const u64 2166136261)))
+    (let slot (band h (const u64 255)))
+    (let probes (const u64 0))
+    (while (lt probes (const u64 256))
       (do
-        (if (str.eq (call static_name i) name)
-          (do (return i)) (do))
-        (set i (add i (const u64 1)))))
+        (let v (cast wrap u64 (str.load_u32_le slots (shl slot (const u64 2)))))
+        (if (eq v (const u64 0)) (do (return (const u64 18446744073709551615))) (do))
+        (let idx (sub v (const u64 1)))
+        (if (str.eq (call static_name idx) name) (do (return idx)) (do))
+        (set slot (band (add slot (const u64 1)) (const u64 255)))
+        (set probes (add probes (const u64 1)))))
     (return (const u64 18446744073709551615)))
 
   (fn static_lookup_exact
@@ -60,13 +81,18 @@
     (params (name string) (value string))
     (ret u64)
     (effects alloc)
-    (let i (const u64 0))
-    (while (lt i (const u64 99))
+    (let idx (call static_lookup_name name))
+    (if (eq idx (const u64 18446744073709551615))
+      (do (return (const u64 18446744073709551615))) (do))
+    (let chain (call static_same_next))
+    (let cur idx)
+    (while (ne cur (const u64 18446744073709551615))
       (do
-        (if (and (str.eq (call static_name i) name)
-                 (str.eq (call static_value i) value))
-          (do (return i)) (do))
-        (set i (add i (const u64 1)))))
+        (if (str.eq (call static_value cur) value) (do (return cur)) (do))
+        (let nv (cast wrap u64 (str.load_u32_le chain (shl cur (const u64 2)))))
+        (if (eq nv (const u64 4294967295))
+          (do (set cur (const u64 18446744073709551615)))
+          (do (set cur nv)))))
     (return (const u64 18446744073709551615)))
 
   ;; ------------------------------------------------------------------
