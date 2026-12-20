@@ -145,14 +145,17 @@ def build_huff_root_trie(syms):
                 node = ch
         if len(syms) == 0:
             assert not isinstance(node, tuple)
-            entry = (node & 0xFFFF) | (3 << 21)
+            entry = (node & 0xFFFF) | (3 << 30)
         elif len(syms) == 1:
             assert syms[0] != 256
-            entry = (syms[0] & 0xFF) | (c_last << 16) | (1 << 21)
+            entry = (syms[0] & 0xFF) | (c_last << 25) | (1 << 30)
         else:
             assert len(syms) == 2 and syms[0] != 256 and syms[1] != 256
-            entry = ((syms[0] & 0xFF) | ((syms[1] & 0xFF) << 8)
-                     | (c_last << 16) | (2 << 21))
+            # Store the two output bytes in big-endian order in the low 16
+            # bits (sym0 << 8 | sym1); bits 21..22 hold the entry kind and
+            # bits 27..31 the consumed bit count so decode needs no masks.
+            entry = (((syms[0] & 0xFF) << 8) | (syms[1] & 0xFF)
+                     | (c_last << 25) | (2 << 30))
         rbytes += struct.pack("<I", entry)
     return bytes(tbytes), bytes(rbytes)
 
@@ -267,10 +270,10 @@ def main():
     (return """
     body += lit(huff_trie) + b"))\n\n"
     body += b"""  (fn huff_root
-    (doc "Huffman decoder 12-bit peek table: 4096 u32 entries (sym1, sym2, bits, kind, node).")
+    (doc "Huffman decoder 12-bit peek table: 4096 u32 entries (payload/node low 16, kind bits 30..31, bit count bits 25..29), followed by 1024 zero pad bytes at offset 16384.")
     (params) (ret string) (effects)
     (return """
-    body += lit(huff_root) + b"))\n)\n"
+    body += lit(huff_root + bytes(1024)) + b"))\n)\n"
     (ROOT / "src" / "tables.anl").write_bytes(body)
     print("wrote src/tables.anl", len(data), len(meta), len(sym), len(symlen), len(dec))
 
