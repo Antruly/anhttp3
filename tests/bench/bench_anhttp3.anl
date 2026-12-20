@@ -4,17 +4,16 @@
   (import "../../src/model.anl"
     (only rx_ok qp_ok qp_blocked qp_err
           role_server handle_to_lo handle_to_hi handle_from))
-  (import "../../src/huffman.anl" (only huffman_decode))
+  (import "../../src/huffman.anl" (only huffman_decode huffman_decode_append))
   (import "../../src/qpack_dec.anl"
     (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
-          qpack_dec_decode_section qpack_dec_resume qpack_dec_decoder_stream))
+          qpack_dec_decode_section qpack_dec_decode_section_into
+          qpack_dec_resume qpack_dec_decoder_stream))
   (import "../../src/qpack_enc.anl"
-    (only qpack_enc_new qpack_enc_free qpack_enc_encode
+    (only qpack_enc_new qpack_enc_free qpack_enc_encode qpack_enc_encode_into
           qpack_enc_encoder_stream))
   (import "../../src/conn.anl"
-    (only h3_conn_new h3_conn_free h3_recv_stream_full
-          h3_event_count h3_event_type h3_event_pop
-          h3_event_hdr_count h3_event_data))
+    (only h3_conn_new h3_conn_free h3_recv_stream_fast h3_events_drain))
 
   (fn load_data (params) (ret string) (effects io alloc)
     (return (file.read_all "tests/bench/bench_data.bin")))
@@ -67,12 +66,13 @@
         (drop er))
       (do))
     (let sp (vec.new_u32 (const u64 512)))
+    (let hb (bytes.new (const u64 4096)))
     (let t0 (time.monotonic_ns))
     (let acc (const u64 0))
     (let i (const u64 0))
     (while (lt i iters)
       (do
-        (let r (call qpack_dec_decode_section dec (const u64 0) block sp))
+        (let r (call qpack_dec_decode_section_into dec (const u64 0) block sp hb))
         (let st (get r status))
         (let hc (get r hdr_count))
         (drop r)
@@ -86,6 +86,7 @@
     (let t1 (time.monotonic_ns))
     (call report name iters (sub t1 t0))
     (drop acc)
+    (bytes.free hb)
     (vec.free_u32 sp)
     (call qpack_dec_free dec)
     (return (const unit)))
@@ -98,12 +99,13 @@
     (let enc (call qpack_enc_new (const u64 4096) (const u64 100)))
     (let capes (call qpack_enc_encoder_stream enc))
     (drop capes)
+    (let ob (bytes.new (const u64 1024)))
     (let t0 (time.monotonic_ns))
     (let acc (const u64 0))
     (let i (const u64 0))
     (while (lt i iters)
       (do
-        (let r (call qpack_enc_encode enc (const u64 0) body sp))
+        (let r (call qpack_enc_encode_into enc (const u64 0) body sp ob))
         (let ok (get r ok))
         (let data (get r data))
         (drop r)
@@ -113,6 +115,7 @@
     (call report name iters (sub t1 t0))
     (drop acc)
     (drop nvlen)
+    (bytes.free ob)
     (vec.free_u32 sp)
     (call qpack_enc_free enc)
     (return (const unit)))
@@ -121,20 +124,21 @@
     (params (enc string) (iters u64))
     (ret unit)
     (effects io alloc abort)
+    (let hb (bytes.new (const u64 8192)))
     (let t0 (time.monotonic_ns))
     (let acc (const u64 0))
     (let i (const u64 0))
     (while (lt i iters)
       (do
-        (let r (call huffman_decode enc (const u64 0) (str.len enc)))
-        (let ok (get r ok))
-        (let data (get r data))
-        (drop r)
-        (if ok (do (set acc (add acc (str.len data)))) (do (abort)))
+        (let trh (bytes.truncate hb (const u64 0)))
+        (drop trh)
+        (let ok (call huffman_decode_append hb enc (const u64 0) (str.len enc)))
+        (if ok (do (set acc (add acc (bytes.len hb)))) (do (abort)))
         (set i (add i (const u64 1)))))
     (let t1 (time.monotonic_ns))
     (call report "huffman_decode" iters (sub t1 t0))
     (drop acc)
+    (bytes.free hb)
     (return (const unit)))
 
   (fn pool_get (params (pool i64) (i u64)) (ret i64) (effects alloc)
@@ -208,24 +212,15 @@
     (return (const unit)))
 
   (fn drain_conn (params (c i64)) (ret u64) (effects alloc)
-    (let n (call h3_event_count c))
-    (let acc (const u64 0))
-    (while (gt n (const u64 0))
-      (do
-        (let t (call h3_event_type c (const u64 0)))
-        (if (eq t (const i64 1))
-          (do (set acc (add acc (call h3_event_hdr_count c (const u64 0)))))
-          (do))
-        (if (eq t (const i64 2))
-          (do (set acc (add acc (str.len (call h3_event_data c (const u64 0))))))
-          (do))
-        (set acc (add acc (const u64 1)))
-        (call h3_event_pop c)
-        (set n (sub n (const u64 1)))))
-    (return acc))
+    (let ds (call h3_events_drain c))
+    (let ev (get ds events))
+    (let hc (get ds headers))
+    (let db (get ds data_bytes))
+    (drop ds)
+    (return (add (add ev hc) db)))
 
   (fn feed_stream (params (c i64) (sid u64) (s string) (off u64) (len u64) (fin bool)) (ret unit) (effects alloc abort)
-    (let r (call h3_recv_stream_full c sid s off len fin))
+    (let r (call h3_recv_stream_fast c sid s off len fin))
     (let st (get r status))
     (drop r)
     (if (ne st (call rx_ok)) (do (abort)) (do))
@@ -244,7 +239,7 @@
       (do
         (let c (call h3_conn_new (call role_server) (const u64 4096) (const u64 100) (const u64 18446744073709551615)))
         (call feed_stream c (const u64 2) settings (const u64 0) (str.len settings) (const bool false))
-        (let r (call h3_recv_stream_full c (const u64 0) fs (const u64 0) (str.len fs) (const bool true)))
+        (let r (call h3_recv_stream_fast c (const u64 0) fs (const u64 0) (str.len fs) (const bool true)))
         (let st (get r status))
         (drop r)
         (if (ne st (call rx_ok)) (do (abort)) (do))
@@ -272,11 +267,11 @@
         (while (lt i (const u64 1000))
           (do
             (let sid (shl i (const u64 2)))
-            (let rh (call h3_recv_stream_full c sid hdr (const u64 0) (str.len hdr) (const bool false)))
+            (let rh (call h3_recv_stream_fast c sid hdr (const u64 0) (str.len hdr) (const bool false)))
             (let sth (get rh status))
             (drop rh)
             (if (ne sth (call rx_ok)) (do (abort)) (do))
-            (let rd (call h3_recv_stream_full c sid data (const u64 0) (str.len data) (const bool true)))
+            (let rd (call h3_recv_stream_fast c sid data (const u64 0) (str.len data) (const bool true)))
             (let std (get rd status))
             (drop rd)
             (if (ne std (call rx_ok)) (do (abort)) (do))
@@ -325,7 +320,7 @@
           (do
             (let rem (sub flen off))
             (let take (select (lt rem (const u64 65536)) rem (const u64 65536)))
-            (let rr (call h3_recv_stream_full c (const u64 0) frame off take (const bool false)))
+            (let rr (call h3_recv_stream_fast c (const u64 0) frame off take (const bool false)))
             (let st (get rr status))
             (drop rr)
             (if (ne st (call rx_ok)) (do (abort)) (do))
