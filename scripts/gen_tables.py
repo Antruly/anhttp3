@@ -145,18 +145,18 @@ def build_huff_root_trie(syms, peekbits=14):
                 node = ch
         if len(syms) == 0:
             assert not isinstance(node, tuple)
-            entry = (node & 0xFFFF) | (3 << 30)
+            # k=0 marks a trie fallback; bits 16..17 hold kind 3.
+            entry = (node & 0xFFFF) | (3 << 16)
         elif len(syms) == 1:
             assert syms[0] != 256
-            entry = (syms[0] & 0xFF) | (c_last << 25) | (1 << 30)
+            # Low 16 bits hold the output bytes, bits 16..17 the output
+            # length (kind), and the top nibble the consumed bit count k
+            # (always 1..14) so k is extracted with a single shift.
+            entry = (syms[0] & 0xFF) | (1 << 16) | (c_last << 28)
         else:
             assert len(syms) == 2 and syms[0] != 256 and syms[1] != 256
-            # Store the two output bytes in little-endian order in the low
-            # 16 bits (sym0 | sym1 << 8) so the decoder can OR them straight
-            # into a little-endian output accumulator; bits 25..29 hold the
-            # consumed bit count and bits 30..31 the kind.
             entry = ((syms[0] & 0xFF) | ((syms[1] & 0xFF) << 8)
-                     | (c_last << 25) | (2 << 30))
+                     | (2 << 16) | (c_last << 28))
         rbytes += struct.pack("<I", entry)
     return bytes(tbytes), bytes(rbytes)
 
