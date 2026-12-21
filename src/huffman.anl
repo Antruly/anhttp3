@@ -209,6 +209,7 @@
     (if ok (do (return out)) (do (return ""))))
 
   (fn huffman_decode_append
+    (inline)
     (doc "Huffman-decode s[off..off+len] into bytes handle hb; false on invalid code, EOS or padding.")
     (params (hb i64) (s string) (off u64) (len u64))
     (ret bool)

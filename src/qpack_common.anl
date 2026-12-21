@@ -5,7 +5,7 @@
     (only u64_result udiv
           handle_to_lo handle_to_hi handle_from
           st_get st_set st_get64 st_set64 st_get_handle st_set_handle
-          mem_get_u32 mem_set_u32 mem_get64 mem_set64
+          mem_get_u32 mem_set_u32 mem_get_u64 mem_set_u64
           vec_ensure))
   (import "tables.anl" (only static_data static_meta static_name_slots static_same_next))
 
@@ -134,7 +134,7 @@
   ;;   8      entry_count (live entries)
   ;;   9      head index (first live entry)
   ;;  16..    module-specific fields
-  ;;  33..    FIFO entry array, 10 u32 words per entry:
+  ;;  34..    FIFO entry array, 10 u32 words per entry:
   ;;          name_pin_lo/hi, value_pin_lo/hi, name_buf_lo/hi, value_buf_lo/hi,
   ;;          entry_size, owned_buf_flag
   ;; ------------------------------------------------------------------
@@ -147,7 +147,7 @@
     (params (h i64) (hard_max u64))
     (ret unit)
     (effects alloc)
-    (let ok (call vec_ensure h (const u64 43)))
+    (let ok (call vec_ensure h (const u64 44)))
     (drop ok)
     (call st_set64 h (const u64 0) hard_max)
     (call st_set64 h (const u64 2) (const u64 0))
@@ -182,7 +182,7 @@
     (ret u64)
     (effects alloc)
     (let idx (add (call dt_head h) logical))
-    (return (add (const u64 33) (mul idx (const u64 10)))))
+    (return (add (const u64 34) (mul idx (const u64 10)))))
 
 
 
@@ -257,11 +257,11 @@
     (let words (mul cnt (const u64 10)))
     (if (gt cnt (const u64 0))
       (do
-        (let ok (vec.copy_within_u32 h (const u64 33)
-                   (add (const u64 33) (mul head (const u64 10))) words))
+        (let ok (vec.copy_within_u32 h (const u64 34)
+                   (add (const u64 34) (mul head (const u64 10))) words))
         (drop ok))
       (do))
-    (let sl (vec.set_len_u32 h (add (const u64 33) words)))
+    (let sl (vec.set_len_u32 h (add (const u64 34) words)))
     (drop sl)
     (call st_set h (const u64 9) (const u64 0))
     (return (const unit)))
@@ -277,7 +277,7 @@
     (let oldest_abs (sub ic cnt))
     (if (ge oldest_abs min_abs) (do (return (const bool false))) (do))
     (let head (call dt_head h))
-    (let p (add (const u64 33) (mul head (const u64 10))))
+    (let p (add (const u64 34) (mul head (const u64 10))))
     (let esize (call st_get h (add p (const u64 8))))
     (call dt_unpin_entry h p)
     (let bytes (call dt_bytes h))
@@ -294,7 +294,7 @@
     (drop sb)
     (if (eq cnt2 (const u64 0))
       (do
-        (let sl (vec.set_len_u32 h (const u64 33)))
+        (let sl (vec.set_len_u32 h (const u64 34)))
         (drop sl))
       (do
         (if (gt head2 (const u64 128))
@@ -307,15 +307,15 @@
     (ret bool)
     (effects alloc)
     (let base (vec.data_addr_u32 h))
-    (let cap (call mem_get64 base (const u64 2)))
+    (let cap (call mem_get_u64 base (const u64 2)))
     (if (gt need cap) (do (return (const bool false))) (do))
-    (let bytes (call mem_get64 base (const u64 6)))
+    (let bytes (call mem_get_u64 base (const u64 6)))
     (if (le (add bytes need) cap) (do (return (const bool true))) (do))
     (let cnt (call mem_get_u32 base (const u64 8)))
-    (let ic (call mem_get64 base (const u64 4)))
+    (let ic (call mem_get_u64 base (const u64 4)))
     (let head (call mem_get_u32 base (const u64 9)))
     (let pooling (ne (call mem_get_u32 base (const u64 32)) (const u64 0)))
-    (let pool (call mem_get64 base (const u64 30)))
+    (let pool (call mem_get_u64 base (const u64 30)))
     (let ok (const bool true))
     (let go (const bool true))
     (while go
@@ -330,7 +330,7 @@
                 (if (ge oldest min_abs)
                   (do (set ok (const bool false)) (set go (const bool false)))
                   (do
-                    (let pw (add (const u64 33) (mul head (const u64 10))))
+                    (let pw (add (const u64 34) (mul head (const u64 10))))
                     (let esize (call mem_get_u32 base (add pw (const u64 8))))
                     (let npin (bor (call mem_get_u32 base pw)
                                    (shl (call mem_get_u32 base (add pw (const u64 1))) (const u64 32))))
@@ -367,12 +367,12 @@
                     (if (eq cnt (const u64 0))
                       (do (set head (const u64 0)) (set go (const bool false)))
                       (do))))))))))
-    (call mem_set64 base (const u64 30) pool)
+    (call mem_set_u64 base (const u64 30) pool)
     (call mem_set_u32 base (const u64 8) cnt)
     (call mem_set_u32 base (const u64 9) head)
-    (call mem_set64 base (const u64 6) bytes)
+    (call mem_set_u64 base (const u64 6) bytes)
     (if (eq cnt (const u64 0))
-      (do (let sl (vec.set_len_u32 h (const u64 33))) (drop sl))
+      (do (let sl (vec.set_len_u32 h (const u64 34))) (drop sl))
       (do
         (if (gt head (const u64 128))
           (do (call dt_compact h)) (do))))
@@ -389,7 +389,7 @@
     (let head (call st_get h (const u64 9)))
     (let cnt (call st_get h (const u64 8)))
     (let idx (add head cnt))
-    (let pos (add (const u64 33) (mul idx (const u64 10))))
+    (let pos (add (const u64 34) (mul idx (const u64 10))))
     (let need_len (add pos (const u64 10)))
     (let setok (vec.set_len_u32 h need_len))
     (if (not setok)
@@ -402,8 +402,8 @@
         (if (not sl2) (do (return (const bool false))) (do)))
       (do))
     (let base (vec.data_addr_u32 h))
-    (let bytes (call mem_get64 base (const u64 6)))
-    (let ic (call mem_get64 base (const u64 4)))
+    (let bytes (call mem_get_u64 base (const u64 6)))
+    (let ic (call mem_get_u64 base (const u64 4)))
     (let nhandle (const i64 0))
     (if (eq nbuf (const i64 0)) (do (set nhandle (str.pin name))) (do))
     (let vhandle (const i64 0))
@@ -411,15 +411,15 @@
     (let flag (const u64 0))
     (if (ne nbuf (const i64 0)) (do (set flag (bor flag (const u64 1)))) (do))
     (if (ne vbuf (const i64 0)) (do (set flag (bor flag (const u64 2)))) (do))
-    (call mem_set64 base pos (cast wrap u64 nhandle))
-    (call mem_set64 base (add pos (const u64 2)) (cast wrap u64 vhandle))
-    (call mem_set64 base (add pos (const u64 4)) (cast wrap u64 nbuf))
-    (call mem_set64 base (add pos (const u64 6)) (cast wrap u64 vbuf))
+    (call mem_set_u64 base pos (cast wrap u64 nhandle))
+    (call mem_set_u64 base (add pos (const u64 2)) (cast wrap u64 vhandle))
+    (call mem_set_u64 base (add pos (const u64 4)) (cast wrap u64 nbuf))
+    (call mem_set_u64 base (add pos (const u64 6)) (cast wrap u64 vbuf))
     (call mem_set_u32 base (add pos (const u64 8)) size)
     (call mem_set_u32 base (add pos (const u64 9)) flag)
     (call mem_set_u32 base (const u64 8) (add cnt (const u64 1)))
-    (call mem_set64 base (const u64 6) (add bytes size))
-    (call mem_set64 base (const u64 4) (add ic (const u64 1)))
+    (call mem_set_u64 base (const u64 6) (add bytes size))
+    (call mem_set_u64 base (const u64 4) (add ic (const u64 1)))
     (return (const bool true)))
 
   (fn dt_rel_entry_logical

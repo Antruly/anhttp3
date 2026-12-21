@@ -7,7 +7,7 @@
           err_qpack_decompression err_qpack_encoder_stream err_h3_excessive_load
           handle_to_lo handle_to_hi handle_from
           st_get st_set st_get64 st_set64 st_get_handle st_set_handle
-          mem_get_u32 mem_set_u32 mem_get64 mem_set64
+          mem_get_u32 mem_set_u32 mem_get_u64 mem_set_u64
           vec_ensure udiv put_prefixed_int))
   (import "huffman.anl" (only huffman_decode huffman_decode_append))
   (import "qpack_common.anl"
@@ -38,7 +38,7 @@
   ;;  28..29 temporary owned Huffman buffer handle
   ;;  30..31 single-slot pooled bytes buffer handle
   ;;  32 pool-enabled flag
-  ;;  33..   dynamic table entries (see qpack_common)
+  ;;  34..   dynamic table entries (see qpack_common)
   ;; ------------------------------------------------------------------
 
   (fn dec_bad_code (params (h i64)) (ret u64) (effects alloc)
@@ -54,7 +54,7 @@
     (params (max_capacity u64) (max_blocked u64))
     (ret i64)
     (effects alloc)
-    (let h (vec.new_u32 (const u64 43)))
+    (let h (vec.new_u32 (const u64 44)))
     (call dt_init h max_capacity)
     (call st_set64 h (const u64 10) (const u64 0))
     (call st_set h (const u64 12) max_blocked)
@@ -228,10 +228,10 @@
     (effects alloc)
     (let maxout (add (shr (mul len (const u64 13)) (const u64 3)) (const u64 16)))
     (let base (vec.data_addr_u32 h))
-    (let hb (cast wrap i64 (call mem_get64 base (const u64 30))))
+    (let hb (cast wrap i64 (call mem_get_u64 base (const u64 30))))
     (if (ne hb (const i64 0))
       (do
-        (call mem_set64 base (const u64 30) (const u64 0))
+        (call mem_set_u64 base (const u64 30) (const u64 0))
         (let trp (bytes.truncate hb (const u64 0)))
         (drop trp))
       (do (set hb (bytes.new maxout))))
@@ -246,10 +246,10 @@
     (effects alloc)
     (let n (str.len s))
     (let base (vec.data_addr_u32 h))
-    (let hb (cast wrap i64 (call mem_get64 base (const u64 30))))
+    (let hb (cast wrap i64 (call mem_get_u64 base (const u64 30))))
     (if (ne hb (const i64 0))
       (do
-        (call mem_set64 base (const u64 30) (const u64 0))
+        (call mem_set_u64 base (const u64 30) (const u64 0))
         (let trp (bytes.truncate hb (const u64 0)))
         (drop trp))
       (do (set hb (bytes.new (add n (const u64 16))))))
@@ -318,7 +318,7 @@
             (return (make str_result (field status (const i64 2))
                       (field err (call err_qpack_decompression)) (field data "") (field pos off))))
           (do
-            (call mem_set64 (vec.data_addr_u32 h) (const u64 28) (cast wrap u64 vb))
+            (call mem_set_u64 (vec.data_addr_u32 h) (const u64 28) (cast wrap u64 vb))
             (let hdata (bytes.as_string vb (const u64 0) (bytes.len vb)))
             (return (make str_result (field status (const i64 1)) (field err (const u64 0))
                       (field data hdata) (field pos nxt))))))
@@ -359,6 +359,7 @@
   ;; directly to hb. Returns u64_result: status 1 ok with value = next position,
   ;; status 0 incomplete/error with err = QPACK_DECOMPRESSION_FAILED.
   (fn dec_read_string_into
+    (inline)
     (params (hb i64) (s string) (off u64) (limit u64))
     (ret u64_result)
     (effects alloc)
@@ -416,6 +417,7 @@
     (return (make u64_result (field status (const i64 1))
               (field err (const u64 0)) (field value nxt) (field pos nxt))))
   (fn dec_read_name_into
+    (inline)
     (params (hb i64) (s string) (off u64) (limit u64))
     (ret u64_result)
     (effects alloc)
@@ -1188,12 +1190,12 @@
     (if (ge rel cnt) (do (return (call es_err))) (do))
     (let head (call mem_get_u32 base (const u64 9)))
     (let li (sub (sub cnt rel) (const u64 1)))
-    (let ep (add (const u64 33) (mul (add head li) (const u64 10))))
+    (let ep (add (const u64 34) (mul (add head li) (const u64 10))))
     (let flag (call mem_get_u32 base (add ep (const u64 9))))
-    (let npin (cast wrap i64 (call mem_get64 base ep)))
-    (let vpin (cast wrap i64 (call mem_get64 base (add ep (const u64 2)))))
-    (let nbuf0 (cast wrap i64 (call mem_get64 base (add ep (const u64 4)))))
-    (let vbuf0 (cast wrap i64 (call mem_get64 base (add ep (const u64 6)))))
+    (let npin (cast wrap i64 (call mem_get_u64 base ep)))
+    (let vpin (cast wrap i64 (call mem_get_u64 base (add ep (const u64 2)))))
+    (let nbuf0 (cast wrap i64 (call mem_get_u64 base (add ep (const u64 4)))))
+    (let vbuf0 (cast wrap i64 (call mem_get_u64 base (add ep (const u64 6)))))
     (let name "")
     (if (ne npin (const i64 0))
       (do (set name (str.pinned npin)))
@@ -1270,8 +1272,8 @@
     (let vpos (get vr pos))
     (drop vr)
     (let sbase (vec.data_addr_u32 h))
-    (let vbuf (cast wrap i64 (call mem_get64 sbase (const u64 28))))
-    (call mem_set64 sbase (const u64 28) (const u64 0))
+    (let vbuf (cast wrap i64 (call mem_get_u64 sbase (const u64 28))))
+    (call mem_set_u64 sbase (const u64 28) (const u64 0))
     (if (eq vst (const i64 0))
       (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (const i64 0)))
       (do))
@@ -1334,8 +1336,8 @@
     (let vpos (get vr pos))
     (drop vr)
     (let sbase (vec.data_addr_u32 h))
-    (let vbuf (cast wrap i64 (call mem_get64 sbase (const u64 28))))
-    (call mem_set64 sbase (const u64 28) (const u64 0))
+    (let vbuf (cast wrap i64 (call mem_get_u64 sbase (const u64 28))))
+    (call mem_set_u64 sbase (const u64 28) (const u64 0))
     (if (eq vst (const i64 0))
       (do (if (ne nbuf (const i64 0)) (do (bytes.free nbuf)) (do)) (if (ne vbuf (const i64 0)) (do (bytes.free vbuf)) (do)) (return (const i64 0)))
       (do))

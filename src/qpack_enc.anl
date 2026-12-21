@@ -34,7 +34,7 @@
   ;;  26 auto_insert flag  27..28 replay cache handle
   ;;  30..31 pooled buffer slot (unused by encoder, holds 0)
   ;;  32 pooling flag (0 for the encoder table)
-  ;;  33..  dynamic table entries (see qpack_common)
+  ;;  34..  dynamic table entries (see qpack_common)
   ;; ------------------------------------------------------------------
 
   (fn enc_mark_bad
@@ -82,7 +82,7 @@
     (params (max_capacity u64) (max_blocked u64))
     (ret i64)
     (effects alloc)
-    (let h (vec.new_u32 (const u64 43)))
+    (let h (vec.new_u32 (const u64 44)))
     (call dt_init h max_capacity)
     (call st_set64 h (const u64 2) max_capacity)
     (call st_set64 h (const u64 10) (const u64 0))
