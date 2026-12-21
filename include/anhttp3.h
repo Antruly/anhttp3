@@ -228,6 +228,96 @@ int64_t anhttp3_huffman_encode(const uint8_t *data, size_t len, uint8_t *out,
 int64_t anhttp3_huffman_decode(const uint8_t *data, size_t len, uint8_t *out,
                                size_t cap, size_t *out_len);
 
+/* QPACK decoder/encoder pair convenience. Handles returned via out pointers
+ * are independent and must each be freed once (or use pair_free). */
+int64_t anhttp3_qpack_pair_new(uint64_t max_capacity,
+                               uint64_t max_blocked_streams,
+                               int64_t *out_decoder, int64_t *out_encoder);
+void anhttp3_qpack_pair_free(int64_t decoder, int64_t encoder);
+
+/* QPACK decoder. decode/resume return an owned result handle (> 0), or 0 on
+ * invalid arguments/allocation failure. A protocol/blocked outcome is a
+ * result handle whose status is ANHTTP3_RESULT_* (never a 0 return). */
+int64_t anhttp3_qpack_dec_new(uint64_t max_capacity,
+                              uint64_t max_blocked_streams);
+void anhttp3_qpack_dec_free(int64_t dec);
+void anhttp3_qpack_dec_set_max_field_section_size(int64_t dec,
+                                                   uint64_t limit);
+uint64_t anhttp3_qpack_dec_insert_count(int64_t dec);
+uint64_t anhttp3_qpack_dec_capacity(int64_t dec);
+bool anhttp3_qpack_dec_blocked(int64_t dec, uint64_t stream_id);
+uint64_t anhttp3_qpack_dec_blocked_count(int64_t dec);
+void anhttp3_qpack_dec_cancel_stream(int64_t dec, uint64_t stream_id);
+int64_t anhttp3_qpack_dec_recv_encoder_stream(int64_t dec,
+                                              const uint8_t *data,
+                                              size_t len);
+int64_t anhttp3_qpack_dec_decode(int64_t dec, uint64_t stream_id,
+                                 const uint8_t *block, size_t block_len);
+int64_t anhttp3_qpack_dec_resume(int64_t dec, uint64_t stream_id);
+int64_t anhttp3_qpack_dec_decoder_stream(int64_t dec, uint8_t *out,
+                                         size_t cap, size_t *out_len);
+
+/* QPACK decode result accessors. */
+void anhttp3_qpack_decode_result_free(int64_t result);
+int64_t anhttp3_qpack_decode_result_status(int64_t result);
+uint64_t anhttp3_qpack_decode_result_err(int64_t result);
+uint64_t anhttp3_qpack_decode_result_ric(int64_t result);
+uint64_t anhttp3_qpack_decode_result_header_count(int64_t result);
+int64_t anhttp3_qpack_decode_result_header_name(int64_t result, size_t idx,
+                                                uint8_t *out, size_t cap,
+                                                size_t *out_len);
+int64_t anhttp3_qpack_decode_result_header_value(int64_t result, size_t idx,
+                                                 uint8_t *out, size_t cap,
+                                                 size_t *out_len);
+
+/* QPACK encoder. Set/insert/duplicate/recv_decoder_stream return 0 on
+ * success, an HTTP/3/QPACK error code (positive, e.g. 514) or a negative C
+ * return code on bad arguments. encode returns an owned result handle. */
+int64_t anhttp3_qpack_enc_new(uint64_t max_capacity,
+                              uint64_t max_blocked_streams);
+void anhttp3_qpack_enc_free(int64_t enc);
+void anhttp3_qpack_enc_set_huffman(int64_t enc, bool on);
+void anhttp3_qpack_enc_set_auto_insert(int64_t enc, bool on);
+void anhttp3_qpack_enc_set_base(int64_t enc, uint64_t base);
+int64_t anhttp3_qpack_enc_set_capacity(int64_t enc, uint64_t capacity);
+int64_t anhttp3_qpack_enc_set_max_capacity(int64_t enc, uint64_t capacity,
+                                           uint64_t max_blocked_streams);
+int64_t anhttp3_qpack_enc_insert_literal(int64_t enc, const uint8_t *name,
+                                         size_t name_len,
+                                         const uint8_t *value,
+                                         size_t value_len);
+int64_t anhttp3_qpack_enc_insert_name_ref_static(int64_t enc, uint64_t index,
+                                                 const uint8_t *value,
+                                                 size_t value_len);
+int64_t anhttp3_qpack_enc_insert_name_ref_dynamic(int64_t enc, uint64_t rel,
+                                                  const uint8_t *value,
+                                                  size_t value_len);
+int64_t anhttp3_qpack_enc_duplicate(int64_t enc, uint64_t rel);
+int64_t anhttp3_qpack_enc_recv_decoder_stream(int64_t enc,
+                                              const uint8_t *data,
+                                              size_t len);
+uint64_t anhttp3_qpack_enc_insert_count(int64_t enc);
+uint64_t anhttp3_qpack_enc_known_received(int64_t enc);
+uint64_t anhttp3_qpack_enc_capacity(int64_t enc);
+uint64_t anhttp3_qpack_enc_blocked_streams(int64_t enc);
+int64_t anhttp3_qpack_enc_encode(int64_t enc, uint64_t stream_id,
+                                 const anhttp3_header *headers,
+                                 size_t header_count);
+int64_t anhttp3_qpack_enc_encode_flat(int64_t enc, uint64_t stream_id,
+                                      const uint8_t *body, size_t body_len,
+                                      const uint32_t *spans,
+                                      size_t span_count);
+int64_t anhttp3_qpack_enc_encoder_stream(int64_t enc, uint8_t *out,
+                                         size_t cap, size_t *out_len);
+
+/* QPACK encode result accessors. */
+void anhttp3_qpack_encode_result_free(int64_t result);
+int64_t anhttp3_qpack_encode_result_status(int64_t result);
+uint64_t anhttp3_qpack_encode_result_err(int64_t result);
+uint64_t anhttp3_qpack_encode_result_len(int64_t result);
+int64_t anhttp3_qpack_encode_result_data(int64_t result, uint8_t *out,
+                                         size_t cap, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

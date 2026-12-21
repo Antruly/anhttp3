@@ -30,6 +30,11 @@ class Frame(ctypes.Structure):
                 ("header_length", ctypes.c_uint64)]
 
 
+class Header(ctypes.Structure):
+    _fields_ = [("name", u8p), ("name_len", ctypes.c_size_t),
+                ("value", u8p), ("value_len", ctypes.c_size_t)]
+
+
 class Capi:
     def __init__(self, path):
         self.lib = ctypes.CDLL(path)
@@ -62,6 +67,112 @@ class Capi:
         L.anhttp3_huffman_decode.restype = ctypes.c_int64
         L.anhttp3_huffman_decode.argtypes = [u8p, ctypes.c_size_t, u8p,
                                              ctypes.c_size_t, szp]
+
+        # QPACK
+        L.anhttp3_qpack_pair_new.restype = ctypes.c_int64
+        L.anhttp3_qpack_pair_new.argtypes = [
+            ctypes.c_uint64, ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64)]
+        L.anhttp3_qpack_pair_free.restype = None
+        L.anhttp3_qpack_pair_free.argtypes = [ctypes.c_int64, ctypes.c_int64]
+        L.anhttp3_qpack_dec_new.restype = ctypes.c_int64
+        L.anhttp3_qpack_dec_new.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        L.anhttp3_qpack_dec_free.restype = None
+        L.anhttp3_qpack_dec_free.argtypes = [ctypes.c_int64]
+        L.anhttp3_qpack_dec_set_max_field_section_size.restype = None
+        L.anhttp3_qpack_dec_set_max_field_section_size.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64]
+        for nm in ("insert_count", "capacity", "blocked_count"):
+            fn = getattr(L, "anhttp3_qpack_dec_" + nm)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_int64]
+        L.anhttp3_qpack_dec_blocked.restype = ctypes.c_bool
+        L.anhttp3_qpack_dec_blocked.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        L.anhttp3_qpack_dec_cancel_stream.restype = None
+        L.anhttp3_qpack_dec_cancel_stream.argtypes = [ctypes.c_int64,
+                                                      ctypes.c_uint64]
+        L.anhttp3_qpack_dec_recv_encoder_stream.restype = ctypes.c_int64
+        L.anhttp3_qpack_dec_recv_encoder_stream.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t]
+        L.anhttp3_qpack_dec_decode.restype = ctypes.c_int64
+        L.anhttp3_qpack_dec_decode.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t]
+        L.anhttp3_qpack_dec_resume.restype = ctypes.c_int64
+        L.anhttp3_qpack_dec_resume.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        L.anhttp3_qpack_dec_decoder_stream.restype = ctypes.c_int64
+        L.anhttp3_qpack_dec_decoder_stream.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, szp]
+        L.anhttp3_qpack_decode_result_free.restype = None
+        L.anhttp3_qpack_decode_result_free.argtypes = [ctypes.c_int64]
+        L.anhttp3_qpack_decode_result_status.restype = ctypes.c_int64
+        L.anhttp3_qpack_decode_result_status.argtypes = [ctypes.c_int64]
+        for nm in ("err", "ric", "header_count"):
+            fn = getattr(L, "anhttp3_qpack_decode_result_" + nm)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_int64]
+        for nm in ("header_name", "header_value"):
+            fn = getattr(L, "anhttp3_qpack_decode_result_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_size_t, u8p,
+                           ctypes.c_size_t, szp]
+        L.anhttp3_qpack_enc_new.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_new.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        L.anhttp3_qpack_enc_free.restype = None
+        L.anhttp3_qpack_enc_free.argtypes = [ctypes.c_int64]
+        for nm in ("set_huffman", "set_auto_insert"):
+            fn = getattr(L, "anhttp3_qpack_enc_" + nm)
+            fn.restype = None
+            fn.argtypes = [ctypes.c_int64, ctypes.c_bool]
+        for nm in ("set_base", "set_capacity", "duplicate"):
+            fn = getattr(L, "anhttp3_qpack_enc_" + nm)
+            fn.restype = None if nm == "set_base" else ctypes.c_int64
+            fn.argtypes = ([ctypes.c_int64, ctypes.c_uint64]
+                           if nm != "set_capacity" else
+                           [ctypes.c_int64, ctypes.c_uint64])
+        L.anhttp3_qpack_enc_set_capacity.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_set_max_capacity.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_set_max_capacity.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64]
+        for nm in ("insert_literal",):
+            fn = getattr(L, "anhttp3_qpack_enc_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t, u8p,
+                           ctypes.c_size_t]
+        for nm in ("insert_name_ref_static", "insert_name_ref_dynamic"):
+            fn = getattr(L, "anhttp3_qpack_enc_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64, u8p,
+                           ctypes.c_size_t]
+        L.anhttp3_qpack_enc_recv_decoder_stream.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_recv_decoder_stream.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t]
+        for nm in ("insert_count", "known_received", "capacity",
+                   "blocked_streams"):
+            fn = getattr(L, "anhttp3_qpack_enc_" + nm)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_int64]
+        L.anhttp3_qpack_enc_encode.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_encode.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.POINTER(Header),
+            ctypes.c_size_t]
+        L.anhttp3_qpack_enc_encode_flat.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_encode_flat.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t, u8p,
+            ctypes.c_size_t]
+        L.anhttp3_qpack_enc_encoder_stream.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_encoder_stream.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, szp]
+        L.anhttp3_qpack_encode_result_free.restype = None
+        L.anhttp3_qpack_encode_result_free.argtypes = [ctypes.c_int64]
+        L.anhttp3_qpack_encode_result_status.restype = ctypes.c_int64
+        L.anhttp3_qpack_encode_result_status.argtypes = [ctypes.c_int64]
+        for nm in ("err", "len"):
+            fn = getattr(L, "anhttp3_qpack_encode_result_" + nm)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_int64]
+        L.anhttp3_qpack_encode_result_data.restype = ctypes.c_int64
+        L.anhttp3_qpack_encode_result_data.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, szp]
 
     @staticmethod
     def _ptr(data):
@@ -141,6 +252,139 @@ class Capi:
     def huffman_decode(self, data):
         p, n = self._ptr(data)
         return self._buf(self.lib.anhttp3_huffman_decode, [p, n], 0)
+
+    def qdec_new(self, cap=4096, blocked=10):
+        return self.lib.anhttp3_qpack_dec_new(cap, blocked)
+
+    def qdec_decode(self, dec, sid, block):
+        p, n = self._ptr(block)
+        return self.lib.anhttp3_qpack_dec_decode(dec, sid, p, n)
+
+    def qdec_resume(self, dec, sid):
+        return self.lib.anhttp3_qpack_dec_resume(dec, sid)
+
+    def qdec_encoder_stream(self, dec, data):
+        p, n = self._ptr(data)
+        return self.lib.anhttp3_qpack_dec_recv_encoder_stream(dec, p, n)
+
+    def qdec_decoder_stream(self, dec):
+        n = ctypes.c_size_t(0)
+        rc = self.lib.anhttp3_qpack_dec_decoder_stream(dec, None, 0,
+                                                       ctypes.byref(n))
+        need = n.value
+        if rc == OK:
+            return rc, b"", 0
+        assert rc == BUFFER_TOO_SMALL, (rc, need)
+        # size query must not advance state: retry with a too-small buffer
+        if need > 1:
+            rc2 = self.lib.anhttp3_qpack_dec_decoder_stream(
+                dec, ctypes.cast(ctypes.create_string_buffer(need), u8p),
+                need - 1, ctypes.byref(n))
+            assert rc2 == BUFFER_TOO_SMALL and n.value == need, (rc2, n.value)
+        buf = ctypes.create_string_buffer(need + 1)
+        rc = self.lib.anhttp3_qpack_dec_decoder_stream(
+            dec, ctypes.cast(buf, u8p), need + 1, ctypes.byref(n))
+        assert rc == OK and n.value == need and buf.raw[need] == 0, (rc, n.value)
+        return rc, buf.raw[:need], need
+
+    def qresult_rows(self, res):
+        st = self.lib.anhttp3_qpack_decode_result_status(res)
+        err = self.lib.anhttp3_qpack_decode_result_err(res)
+        ric = self.lib.anhttp3_qpack_decode_result_ric(res)
+        hc = self.lib.anhttp3_qpack_decode_result_header_count(res)
+
+        def copy_part(fn, i):
+            sz = ctypes.c_size_t(0xDEAD)
+            rc = fn(res, i, None, 0, ctypes.byref(sz))
+            if rc == OK:
+                assert sz.value == 0
+                return b""
+            assert rc == BUFFER_TOO_SMALL and sz.value > 0, (rc, sz.value)
+            ln = sz.value
+            buf = ctypes.create_string_buffer(ln + 1)
+            rc = fn(res, i, ctypes.cast(buf, u8p), ln + 1, ctypes.byref(sz))
+            assert rc == OK and sz.value == ln and buf.raw[ln] == 0
+            return buf.raw[:ln]
+
+        rows = []
+        for i in range(hc):
+            nb = copy_part(self.lib.anhttp3_qpack_decode_result_header_name, i)
+            vb = copy_part(self.lib.anhttp3_qpack_decode_result_header_value, i)
+            rows.append((nb, vb))
+        return st, err, ric, hc, rows
+
+    def qdec(self, dec, sid, block, expect_status):
+        res = self.qdec_decode(dec, sid, block)
+        assert res > 0
+        st, err, ric, hc, rows = self.qresult_rows(res)
+        assert st == expect_status, (st, err, ric, hc, rows)
+        self.lib.anhttp3_qpack_decode_result_free(res)
+        return err, ric, hc, rows
+
+    def qenc_encode(self, enc, sid, fields, flat=False):
+        if flat:
+            body = bytearray()
+            spans = bytearray()
+            for n, v in fields:
+                no = len(body); body += n
+                vo = len(body); body += v
+                import struct
+                spans += struct.pack("<IIII", no, len(n), vo, len(v))
+            bp, bl = self._ptr(bytes(body))
+            sp, sn = self._ptr(bytes(spans))
+            res = self.lib.anhttp3_qpack_enc_encode_flat(
+                enc, sid, bp, bl, sp, sn // 4)
+        else:
+            refs = []
+            arr = (Header * len(fields))()
+            for i, (n, v) in enumerate(fields):
+                nb = ctypes.create_string_buffer(n, len(n)) if n else None
+                vb = ctypes.create_string_buffer(v, len(v)) if v else None
+                refs.extend([nb, vb])
+                arr[i].name = (ctypes.cast(nb, u8p) if nb else None)
+                arr[i].name_len = len(n)
+                arr[i].value = (ctypes.cast(vb, u8p) if vb else None)
+                arr[i].value_len = len(v)
+            res = self.lib.anhttp3_qpack_enc_encode(enc, sid, arr, len(fields))
+        assert res > 0
+        return res
+
+    def qenc_result(self, res):
+        st = self.lib.anhttp3_qpack_encode_result_status(res)
+        err = self.lib.anhttp3_qpack_encode_result_err(res)
+        ln = self.lib.anhttp3_qpack_encode_result_len(res)
+        if st != 0:
+            return st, err, None
+        n = ctypes.c_size_t(0)
+        rc = self.lib.anhttp3_qpack_encode_result_data(
+            res, None, 0, ctypes.byref(n))
+        assert rc == BUFFER_TOO_SMALL and n.value == ln, (rc, n.value, ln)
+        if ln == 0:
+            return st, err, b""
+        buf = ctypes.create_string_buffer(ln + 1)
+        rc = self.lib.anhttp3_qpack_encode_result_data(
+            res, ctypes.cast(buf, u8p), ln + 1, ctypes.byref(n))
+        assert rc == OK and n.value == ln and buf.raw[ln] == 0
+        return st, err, buf.raw[:ln]
+
+    def qenc_stream(self, enc):
+        n = ctypes.c_size_t(0)
+        rc = self.lib.anhttp3_qpack_enc_encoder_stream(
+            enc, None, 0, ctypes.byref(n))
+        need = n.value
+        if rc == OK:
+            return rc, b"", 0
+        assert rc == BUFFER_TOO_SMALL and need > 0, (rc, need)
+        if need > 1:
+            rc2 = self.lib.anhttp3_qpack_enc_encoder_stream(
+                enc, ctypes.cast(ctypes.create_string_buffer(need), u8p),
+                need - 1, ctypes.byref(n))
+            assert rc2 == BUFFER_TOO_SMALL and n.value == need
+        buf = ctypes.create_string_buffer(need + 1)
+        rc = self.lib.anhttp3_qpack_enc_encoder_stream(
+            enc, ctypes.cast(buf, u8p), need + 1, ctypes.byref(n))
+        assert rc == OK and n.value == need and buf.raw[need] == 0
+        return rc, buf.raw[:need], need
 
     def error_name(self, code):
         n = ctypes.c_size_t(0)
@@ -283,11 +527,237 @@ def test_huffman(c):
     print("capi_smoke: huffman/error_name ok")
 
 
+def test_qpack_rfc(c):
+    # RFC 9204 Appendix B.1 decode
+    d = c.qdec_new(4096, 1)
+    assert d > 0
+    err, ric, hc, rows = c.qdec(
+        d, 0, bytes.fromhex("0000510b2f696e6465782e68746d6c"), 0)
+    assert (err, ric, hc) == (0, 0, 1)
+    assert rows == [(b":path", b"/index.html")]
+    # B.2-B.5 decoder sequence
+    es = bytes.fromhex(
+        "3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468")
+    c.lib.anhttp3_qpack_dec_free(d)
+    d = c.qdec_new(4096, 1)
+    assert c.qdec_encoder_stream(d, es) == 0
+    assert c.lib.anhttp3_qpack_dec_insert_count(d) == 2
+    assert c.lib.anhttp3_qpack_dec_capacity(d) == 220
+    err, ric, hc, rows = c.qdec(d, 4, bytes.fromhex("03811011"), 0)
+    assert (err, ric, hc) == (0, 2, 2)
+    assert rows == [(b":authority", b"www.example.com"),
+                    (b":path", b"/sample/path")]
+    rc, ds, n = c.qdec_decoder_stream(d)
+    assert rc == OK and ds.hex() == "84"
+    assert c.qdec_encoder_stream(
+        d, bytes.fromhex("4a637573746f6d2d6b65790c637573746f6d2d76616c7565")) == 0
+    assert c.lib.anhttp3_qpack_dec_insert_count(d) == 3
+    assert c.qdec_decoder_stream(d)[1].hex() == "01"
+    # blocked + cancel
+    block4 = bytes.fromhex("050080c181")
+    assert c.qdec(d, 8, block4, 1) == (0, 4, 0, [])
+    assert c.lib.anhttp3_qpack_dec_blocked(d, 8)
+    assert c.lib.anhttp3_qpack_dec_blocked_count(d) == 1
+    c.lib.anhttp3_qpack_dec_cancel_stream(d, 8)
+    assert not c.lib.anhttp3_qpack_dec_blocked(d, 8)
+    assert c.lib.anhttp3_qpack_dec_blocked_count(d) == 0
+    assert c.qdec_decoder_stream(d)[1].hex() == "48"
+    assert c.qdec_encoder_stream(d, bytes.fromhex("02")) == 0
+    assert c.lib.anhttp3_qpack_dec_insert_count(d) == 4
+    err, ric, hc, rows = c.qdec(d, 12, block4, 0)
+    assert hc == 3 and rows == [(b":authority", b"www.example.com"),
+                                (b":path", b"/"),
+                                (b"custom-key", b"custom-value")]
+    assert c.qdec_decoder_stream(d)[1].hex() == "8c"
+    assert c.qdec_encoder_stream(d, bytes.fromhex("810d637573746f6d2d76616c756532")) == 0
+    assert c.lib.anhttp3_qpack_dec_insert_count(d) == 5
+    assert c.qdec_decoder_stream(d)[1].hex() == "01"
+    # stateful decoder-stream size queries did not advance state: next drain empty
+    rc, ds, n = c.qdec_decoder_stream(d)
+    assert rc == OK and ds == b"" and n == 0
+    c.lib.anhttp3_qpack_dec_free(d)
+
+    # blocked resume
+    es2 = corpus.es_capacity(4096) + corpus.es_insert_lit(b"x-a", b"b", hval=True)
+    blk = corpus.qblock_prefix(1, 0, 4096) + corpus.fl_indexed_postbase(0)
+    d2 = c.qdec_new(4096, 10)
+    assert c.qdec(d2, 0, blk, 1) == (0, 1, 0, [])
+    assert c.qdec(d2, 1, blk, 1) == (0, 1, 0, [])
+    assert c.lib.anhttp3_qpack_dec_blocked_count(d2) == 2
+    assert c.qdec_encoder_stream(d2, es2) == 0
+    assert c.lib.anhttp3_qpack_dec_insert_count(d2) == 1
+    r0 = c.qdec_resume(d2, 0)
+    assert r0 > 0
+    st, err, ric, hc, rows = c.qresult_rows(r0)
+    assert st == 0 and hc == 1 and rows == [(b"x-a", b"b")], (st, err, hc, rows)
+    c.lib.anhttp3_qpack_decode_result_free(r0)
+    assert not c.lib.anhttp3_qpack_dec_blocked(d2, 0)
+    assert c.lib.anhttp3_qpack_dec_blocked(d2, 1)
+    r1 = c.qdec_resume(d2, 1)
+    st, err, ric, hc, rows = c.qresult_rows(r1)
+    assert st == 0 and hc == 1 and rows == [(b"x-a", b"b")]
+    c.lib.anhttp3_qpack_decode_result_free(r1)
+    assert c.lib.anhttp3_qpack_dec_blocked_count(d2) == 0
+    # resume with no pending section -> ERROR result with err 0
+    rnone = c.qdec_resume(d2, 99)
+    assert rnone > 0
+    st, err, ric, hc, rows = c.qresult_rows(rnone)
+    assert st == 2 and err == 0 and hc == 0
+    c.lib.anhttp3_qpack_decode_result_free(rnone)
+    c.lib.anhttp3_qpack_dec_free(d2)
+
+    # never-indexed literal (sensitive) decode
+    d3 = c.qdec_new(4096, 0)
+    nvblk = corpus.qblock_prefix(0, 0, 4096) + corpus.fl_lit_literal(
+        b"x-secret", b"token", never=True)
+    err, ric, hc, rows = c.qdec(d3, 0, nvblk, 0)
+    assert hc == 1 and rows == [(b"x-secret", b"token")]
+    # max field section size
+    c.lib.anhttp3_qpack_dec_set_max_field_section_size(d3, 4)
+    err, ric, hc, rows = c.qdec(d3, 4, nvblk, 2) if False else (None,)*4
+    res = c.qdec_decode(d3, 4, nvblk)
+    st, err, ric, hc, rows = c.qresult_rows(res)
+    assert st == 2 and err == 263 and hc == 0, (st, err, hc)
+    c.lib.anhttp3_qpack_decode_result_free(res)
+    c.lib.anhttp3_qpack_dec_free(d3)
+
+    # decoder error paths: capacity over hard max, static index OOB, blocked=0
+    d4 = c.qdec_new(64, 2)
+    assert c.qdec_encoder_stream(d4, bytes.fromhex("3fe101")) == 513
+    c.lib.anhttp3_qpack_dec_free(d4)
+    d5 = c.qdec_new(4096, 2)
+    res = c.qdec_decode(d5, 0, bytes.fromhex("0000ff24"))
+    st, err, ric, hc, rows = c.qresult_rows(res)
+    assert st == 2 and err == 512
+    c.lib.anhttp3_qpack_decode_result_free(res)
+    c.lib.anhttp3_qpack_dec_free(d5)
+    d6 = c.qdec_new(4096, 0)
+    res = c.qdec_decode(d6, 0, bytes.fromhex("028010"))
+    st, err, ric, hc, rows = c.qresult_rows(res)
+    assert st == 2 and err == 512
+    c.lib.anhttp3_qpack_decode_result_free(res)
+    c.lib.anhttp3_qpack_dec_free(d6)
+    # invalid handles / args
+    assert c.lib.anhttp3_qpack_decode_result_status(0) == -1
+    assert c.lib.anhttp3_qpack_decode_result_err(0) == 0
+    assert c.lib.anhttp3_qpack_dec_blocked(0, 0) is False
+    c.lib.anhttp3_qpack_dec_free(0)
+    c.lib.anhttp3_qpack_dec_free(-3)
+    assert c.qdec_decode(0, 0, b"x") == 0
+    print("capi_smoke: qpack decoder vectors/errors ok")
+
+
+def test_qpack_encoder(c):
+    # B.1 header-array encode and flat encode
+    e1 = c.lib.anhttp3_qpack_enc_new(0, 0)
+    assert e1 > 0
+    c.lib.anhttp3_qpack_enc_set_huffman(e1, False)
+    res = c.qenc_encode(e1, 0, [(b":path", b"/index.html")])
+    st, err, data = c.qenc_result(res)
+    assert st == 0 and err == 0
+    assert data == bytes.fromhex("0000510b2f696e6465782e68746d6c")
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    res = c.qenc_encode(e1, 0, [(b":path", b"/index.html")], flat=True)
+    st, err, data = c.qenc_result(res)
+    assert st == 0 and data == bytes.fromhex("0000510b2f696e6465782e68746d6c")
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    # encode result buffer contract
+    rc, out, n = c._buf(c.lib.anhttp3_qpack_encode_result_data, [0], 0)
+    assert rc == INVALID_ARGUMENT
+    c.lib.anhttp3_qpack_enc_free(e1)
+
+    # B.2-B.5 encoder sequence
+    e2 = c.lib.anhttp3_qpack_enc_new(220, 1)
+    assert e2 > 0
+    c.lib.anhttp3_qpack_enc_set_huffman(e2, False)
+    assert c.lib.anhttp3_qpack_enc_insert_name_ref_static(
+        e2, 0, ctypes.c_char_p(b"www.example.com"), 15) == 0
+    assert c.lib.anhttp3_qpack_enc_insert_name_ref_static(
+        e2, 1, ctypes.c_char_p(b"/sample/path"), 12) == 0
+    c.lib.anhttp3_qpack_enc_set_base(e2, 0)
+    res = c.qenc_encode(e2, 4, [(b":authority", b"www.example.com"),
+                                (b":path", b"/sample/path")])
+    st, err, data = c.qenc_result(res)
+    assert st == 0 and data == bytes.fromhex("03811011")
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    rc, es, n = c.qenc_stream(e2)
+    assert rc == OK
+    assert es == bytes.fromhex(
+        "3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468")
+    # subsequent drain is empty (size query returns OK)
+    rc, es2, n = c.qenc_stream(e2)
+    assert rc == OK and es2 == b"" and n == 0
+    assert c.lib.anhttp3_qpack_enc_recv_decoder_stream(
+        e2, ctypes.c_char_p(bytes.fromhex("84")), 1) == 0
+    assert c.lib.anhttp3_qpack_enc_known_received(e2) == 2
+    assert c.lib.anhttp3_qpack_enc_insert_literal(
+        e2, ctypes.c_char_p(b"custom-key"), 10,
+        ctypes.c_char_p(b"custom-value"), 12) == 0
+    assert c.qenc_stream(e2)[1] == bytes.fromhex(
+        "4a637573746f6d2d6b65790c637573746f6d2d76616c7565")
+    assert c.lib.anhttp3_qpack_enc_recv_decoder_stream(
+        e2, ctypes.c_char_p(bytes.fromhex("01")), 1) == 0
+    assert c.lib.anhttp3_qpack_enc_known_received(e2) == 3
+    assert c.lib.anhttp3_qpack_enc_duplicate(e2, 2) == 0
+    assert c.qenc_stream(e2)[1] == bytes.fromhex("02")
+    c.lib.anhttp3_qpack_enc_set_base(e2, 4)
+    res = c.qenc_encode(e2, 8, [(b":authority", b"www.example.com"),
+                                (b":path", b"/"),
+                                (b"custom-key", b"custom-value")])
+    st, err, data = c.qenc_result(res)
+    assert st == 0 and data == bytes.fromhex("050080c181")
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    assert c.lib.anhttp3_qpack_enc_recv_decoder_stream(
+        e2, ctypes.c_char_p(bytes.fromhex("48")), 1) == 0
+    assert c.lib.anhttp3_qpack_enc_insert_name_ref_dynamic(
+        e2, 1, ctypes.c_char_p(b"custom-value2"), 13) == 0
+    assert c.qenc_stream(e2)[1] == bytes.fromhex("810d637573746f6d2d76616c756532")
+    assert c.lib.anhttp3_qpack_enc_insert_count(e2) == 5
+    assert c.lib.anhttp3_qpack_enc_capacity(e2) == 220
+    assert c.lib.anhttp3_qpack_enc_set_capacity(e2, 128) == 0
+    assert c.lib.anhttp3_qpack_enc_capacity(e2) == 128
+    c.lib.anhttp3_qpack_enc_free(e2)
+
+    # pair, capacity limits, decoder-stream errors, huffman on/auto insert
+    dp = ctypes.c_int64(0)
+    ep = ctypes.c_int64(0)
+    assert c.lib.anhttp3_qpack_pair_new(4096, 10, ctypes.byref(dp),
+                                        ctypes.byref(ep)) == OK
+    assert dp.value > 0 and ep.value > 0
+    assert c.lib.anhttp3_qpack_enc_set_max_capacity(ep.value, 64, 2) == 0
+    assert c.lib.anhttp3_qpack_enc_set_capacity(ep.value, 128) == 1
+    # auto-insert round-trip through decoder
+    c.lib.anhttp3_qpack_enc_set_auto_insert(ep.value, True)
+    res = c.qenc_encode(ep.value, 0, [(b":method", b"GET"),
+                                      (b"x-custom", b"value-value-value")])
+    st, err, blk = c.qenc_result(res)
+    assert st == 0
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    rc, es, n = c.qenc_stream(ep.value)
+    assert rc == OK and c.qdec_encoder_stream(dp.value, es) == 0
+    err, ric, hc, rows = c.qdec(dp.value, 0, blk, 0)
+    assert hc == 2 and rows[1] == (b"x-custom", b"value-value-value")
+    # encoder stream error from bad decoder stream instruction
+    # (insert count increment of 0 is an error)
+    bad = bytes.fromhex("00")
+    assert c.lib.anhttp3_qpack_enc_recv_decoder_stream(
+        ep.value, ctypes.c_char_p(bad), len(bad)) == 514
+    c.lib.anhttp3_qpack_pair_free(dp.value, ep.value)
+    c.lib.anhttp3_qpack_pair_free(0, -1)
+    # invalid encoder args
+    assert c.lib.anhttp3_qpack_enc_encode(0, 0, None, 0) == 0
+    c.lib.anhttp3_qpack_enc_free(0)
+    c.lib.anhttp3_qpack_enc_free(-1)
+    print("capi_smoke: qpack encoder vectors/errors ok")
+
+
 def main():
     c = Capi(LIB)
     test_varint(c)
     test_frames(c)
     test_huffman(c)
+    test_qpack_rfc(c)
+    test_qpack_encoder(c)
     print("capi_smoke: ALL OK")
     return 0
 
