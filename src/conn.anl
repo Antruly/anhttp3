@@ -677,8 +677,7 @@
         (let gdl (cast wrap u64 (str.len (str.pinned (cast wrap i64 gpin)))))
         (str.unpin (cast wrap i64 gpin))
         (call mem_set_u64 gcb (const u64 40) (const u64 0))
-        (if (eq (vec.len_u32 c) (call c_get c (const u64 59)))
-          (do (call c_set c (const u64 57) (const u64 0))) (do))
+        (call c_set c (const u64 57) (const u64 0))
         (return (make h3_drain_stats (field events (const u64 1))
                   (field headers (const u64 0)) (field data_bytes gdl)))) (do))
     (let base (call c_get c (const u64 59)))
@@ -2802,9 +2801,11 @@
     (let hi (shr sid (const u64 32)))
     (let k (band (bxor lo (band (mul hi (const u64 2246822519)) (const u64 4294967295)))
                  (const u64 4294967295)))
-    (set k (band (mul (bxor k (shr k (const u64 16))) (const u64 2246822519))
+    (set k (band (mul (bxor k (shr k (const u64 16))) (const u64 2246822507))
                  (const u64 4294967295)))
-    (set k (band (bxor k (shr k (const u64 13))) (const u64 4294967295)))
+    (set k (band (mul (bxor k (shr k (const u64 13))) (const u64 3266489909))
+                 (const u64 4294967295)))
+    (set k (band (bxor k (shr k (const u64 16))) (const u64 4294967295)))
     (return k))
 
   (fn obs_hash_h

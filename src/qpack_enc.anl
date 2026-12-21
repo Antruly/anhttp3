@@ -107,7 +107,7 @@
     (params (max_capacity u64) (max_blocked u64))
     (ret i64)
     (effects alloc)
-    (let h (vec.new_u32 (const u64 44)))
+    (let h (vec.new_u32 (const u64 46)))
     (call dt_init h max_capacity)
     (call st_set64 h (const u64 2) max_capacity)
     (call st_set64 h (const u64 10) (const u64 0))

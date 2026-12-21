@@ -147,7 +147,7 @@
     (params (h i64) (hard_max u64))
     (ret unit)
     (effects alloc)
-    (let ok (call vec_ensure h (const u64 44)))
+    (let ok (call vec_ensure h (const u64 46)))
     (drop ok)
     (call st_set64 h (const u64 0) hard_max)
     (call st_set64 h (const u64 2) (const u64 0))

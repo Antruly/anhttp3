@@ -106,9 +106,11 @@
     (let hi (shr stream_id (const u64 32)))
     (let k (band (bxor lo (band (mul hi (const u64 2246822519)) (const u64 4294967295)))
                  (const u64 4294967295)))
-    (set k (band (mul (bxor k (shr k (const u64 16))) (const u64 2246822519))
+    (set k (band (mul (bxor k (shr k (const u64 16))) (const u64 2246822507))
                  (const u64 4294967295)))
-    (set k (band (bxor k (shr k (const u64 13))) (const u64 4294967295)))
+    (set k (band (mul (bxor k (shr k (const u64 13))) (const u64 3266489909))
+                 (const u64 4294967295)))
+    (set k (band (bxor k (shr k (const u64 16))) (const u64 4294967295)))
     (return k))
 
   (fn sth_h
