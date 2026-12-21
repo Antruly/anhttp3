@@ -255,8 +255,7 @@
               (do
                 (let peek (cast wrap u64 (shr bitbuf (const u64 50))))
                 (let e (cast wrap u64 (str.load_u32_le_unchecked tbl (shl peek (const u64 2)))))
-                (let k (shr e (const u64 28)))
-                (if (eq k (const u64 0))
+                (if (lt e (const u64 268435456))
                   (do
                     (let trie (call huff_trie))
                     (set bitbuf (shl bitbuf (const u64 14)))
@@ -300,7 +299,6 @@
                                 (drop trf2)
                                 (return (const bool false)))
                               (do
-                                (set k (const u64 0))
                                 (set e (bor sym (const u64 65536)))
                                 (set found (const bool true)))))
                           (do (set node child)))))
@@ -309,6 +307,7 @@
                 (let kind (band (shr e (const u64 16)) (const u64 3)))
                 (let st (bytes.store_u64_le_unchecked hb opos e))
                 (drop st)
+                (let k (shr e (const u64 28)))
                 (set bitbuf (shl bitbuf k))
                 (set nbits (sub nbits k))
                 (set opos (add opos kind))))
