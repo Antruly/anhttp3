@@ -225,7 +225,7 @@
     (let running (const bool true))
     (while running
       (do
-        (while (and (lt nbits (const u64 14)) (lt ipos len))
+        (if (lt nbits (const u64 14))
           (do
             (if (le (add ipos (const u64 8)) len)
               (do
@@ -244,12 +244,28 @@
                     (set nbits (add nbits (const u64 32)))
                     (set ipos (add ipos (const u64 4))))
                   (do
-                    (let rb (cast wrap u64 (str.byte_at_unchecked src ipos)))
-                    (set bitbuf (bor bitbuf (shl rb (sub (const u64 56) nbits))))
-                    (set nbits (add nbits (const u64 8)))
-                    (set ipos (add ipos (const u64 1)))))))))
-        (if (and (eq ipos len) (lt nbits (const u64 14)))
-          (do (set running (const bool false)))
+                    (if (lt ipos len)
+                      (do
+                        ;; Load the remaining 1..3 bytes in one pass instead of
+                        ;; re-entering the outer loop per byte.
+                        (let rem (sub len ipos))
+                        (let b0 (cast wrap u64 (str.byte_at_unchecked src ipos)))
+                        (set bitbuf (bor bitbuf (shl b0 (sub (const u64 56) nbits))))
+                        (if (ge rem (const u64 2))
+                          (do
+                            (let b1 (cast wrap u64 (str.byte_at_unchecked src (add ipos (const u64 1)))))
+                            (set bitbuf (bor bitbuf (shl b1 (sub (const u64 48) nbits)))))
+                          (do))
+                        (if (ge rem (const u64 3))
+                          (do
+                            (let b2 (cast wrap u64 (str.byte_at_unchecked src (add ipos (const u64 2)))))
+                            (set bitbuf (bor bitbuf (shl b2 (sub (const u64 40) nbits)))))
+                          (do))
+                        (set nbits (add nbits (shl rem (const u64 3))))
+                        (set ipos len))
+                      (do (set running (const bool false)))))))))
+          (do))
+        (if running
           (do
             (while (ge nbits (const u64 14))
               (do
@@ -311,7 +327,8 @@
                 (set bitbuf (shl bitbuf k))
                 (set nbits (sub nbits k))
                 (set opos (add opos kind))))
-            ))))
+            )
+          (do))))
     (let tailing (const bool true))
     (let tok (const bool true))
     (while tailing
