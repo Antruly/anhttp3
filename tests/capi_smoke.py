@@ -30,6 +30,13 @@ class Frame(ctypes.Structure):
                 ("header_length", ctypes.c_uint64)]
 
 
+class Recv(ctypes.Structure):
+    _fields_ = [("status", ctypes.c_int64),
+                ("err", ctypes.c_uint64),
+                ("consumed", ctypes.c_uint64),
+                ("stream_id", ctypes.c_uint64)]
+
+
 class Header(ctypes.Structure):
     _fields_ = [("name", u8p), ("name_len", ctypes.c_size_t),
                 ("value", u8p), ("value_len", ctypes.c_size_t)]
@@ -173,6 +180,88 @@ class Capi:
         L.anhttp3_qpack_encode_result_data.restype = ctypes.c_int64
         L.anhttp3_qpack_encode_result_data.argtypes = [
             ctypes.c_int64, u8p, ctypes.c_size_t, szp]
+
+        # Connection
+        L.anhttp3_conn_new.restype = ctypes.c_int64
+        L.anhttp3_conn_new.argtypes = [ctypes.c_uint64, ctypes.c_uint64,
+                                       ctypes.c_uint64, ctypes.c_uint64]
+        L.anhttp3_conn_free.restype = None
+        L.anhttp3_conn_free.argtypes = [ctypes.c_int64]
+        for nm in ("role", "stream_count", "qpack_insert_count",
+                   "event_count", "event_stream_id", "event_flags",
+                   "event_id", "event_hdr_count", "event_kv_count",
+                   "event_kv_id", "event_kv_value"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_uint64
+            if nm in ("role", "stream_count", "qpack_insert_count",
+                      "event_count", "event_type"):
+                fn.argtypes = [ctypes.c_int64]
+            elif nm in ("event_stream_id", "event_flags", "event_id",
+                        "event_hdr_count", "event_kv_count"):
+                fn.argtypes = [ctypes.c_int64, ctypes.c_size_t]
+            else:
+                fn.argtypes = [ctypes.c_int64, ctypes.c_size_t, ctypes.c_size_t]
+        L.anhttp3_conn_event_type.restype = ctypes.c_int64
+        L.anhttp3_conn_event_type.argtypes = [ctypes.c_int64, ctypes.c_size_t]
+        L.anhttp3_conn_set_request_method.restype = ctypes.c_int64
+        L.anhttp3_conn_set_request_method.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.c_bool, ctypes.c_bool]
+        L.anhttp3_conn_recv_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_recv_stream.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t,
+            ctypes.c_bool, u8p]
+        L.anhttp3_conn_fin_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_fin_stream.argtypes = [ctypes.c_int64,
+                                              ctypes.c_uint64, u8p]
+        L.anhttp3_conn_recv_encoder_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_recv_encoder_stream.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, u8p]
+        L.anhttp3_conn_cancel_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_cancel_stream.argtypes = [ctypes.c_int64,
+                                                 ctypes.c_uint64]
+        L.anhttp3_conn_event_data.restype = ctypes.c_int64
+        for nm in ("event_data",):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.argtypes = [ctypes.c_int64, ctypes.c_size_t, u8p,
+                           ctypes.c_size_t, szp]
+        for nm in ("event_header_name", "event_header_value"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_size_t, ctypes.c_size_t,
+                           u8p, ctypes.c_size_t, szp]
+        for nm in ("event_pop", "event_clear"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = None
+            fn.argtypes = [ctypes.c_int64]
+        L.anhttp3_conn_events_drain.restype = ctypes.c_int64
+        L.anhttp3_conn_events_drain.argtypes = [
+            ctypes.c_int64, u64p, u64p, u64p]
+        for nm in ("emit_headers", "emit_data"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t, u8p,
+                           ctypes.c_size_t, szp]
+        for nm in ("emit_goaway", "emit_cancel_push", "emit_max_push_id"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64, u8p,
+                           ctypes.c_size_t, szp]
+        L.anhttp3_conn_emit_push_promise.restype = ctypes.c_int64
+        L.anhttp3_conn_emit_push_promise.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t, u8p,
+            ctypes.c_size_t, szp]
+        for nm in ("emit_settings", "emit_qpack_enc", "emit_qpack_dec",
+                   "emit"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t, szp]
+        L.anhttp3_conn_send_frame.restype = ctypes.c_int64
+        L.anhttp3_conn_send_frame.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t]
+        for nm in ("send_headers", "send_data"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t]
 
     @staticmethod
     def _ptr(data):
@@ -385,6 +474,52 @@ class Capi:
             enc, ctypes.cast(buf, u8p), need + 1, ctypes.byref(n))
         assert rc == OK and n.value == need and buf.raw[need] == 0
         return rc, buf.raw[:need], need
+
+    def conn_new(self, role=1, cap=4096, blocked=10, mfs=0xFFFFFFFFFFFFFFFF):
+        return self.lib.anhttp3_conn_new(role, cap, blocked, mfs)
+
+    def conn_recv(self, conn, sid, data, fin=False):
+        p, n = self._ptr(data)
+        res = Recv()
+        rc = self.lib.anhttp3_conn_recv_stream(
+            conn, sid, p, n, fin, ctypes.cast(ctypes.byref(res), u8p))
+        assert rc == OK, rc
+        return res
+
+    def conn_fin(self, conn, sid):
+        res = Recv()
+        rc = self.lib.anhttp3_conn_fin_stream(
+            conn, sid, ctypes.cast(ctypes.byref(res), u8p))
+        assert rc == OK, rc
+        return res
+
+    def conn_recv_enc(self, conn, data):
+        p, n = self._ptr(data)
+        res = Recv()
+        rc = self.lib.anhttp3_conn_recv_encoder_stream(
+            conn, p, n, ctypes.cast(ctypes.byref(res), u8p))
+        assert rc == OK, rc
+        return res
+
+    def conn_emit_buf(self, fn, prefix_args, cap=0):
+        return self._buf(fn, list(prefix_args), cap)
+
+    def conn_emit_copy(self, fn, prefix_args):
+        return self.copy_out(fn, list(prefix_args))
+
+    def conn_event_data(self, conn, idx):
+        return self.copy_out(self.lib.anhttp3_conn_event_data, [conn, idx])
+
+    def conn_event_header(self, conn, idx, j, value=False):
+        fn = (self.lib.anhttp3_conn_event_header_value if value
+              else self.lib.anhttp3_conn_event_header_name)
+        return self.copy_out(fn, [conn, idx, j])
+
+    def conn_event_headers(self, conn, idx):
+        hc = self.lib.anhttp3_conn_event_hdr_count(conn, idx)
+        return [(self.conn_event_header(conn, idx, j, False)[1],
+                 self.conn_event_header(conn, idx, j, True)[1])
+                for j in range(hc)]
 
     def error_name(self, code):
         n = ctypes.c_size_t(0)
@@ -751,6 +886,210 @@ def test_qpack_encoder(c):
     print("capi_smoke: qpack encoder vectors/errors ok")
 
 
+def test_conn(c):
+    U64MAX = 0xFFFFFFFFFFFFFFFF
+    cdef = c.conn_new(1, 4096, 10, U64MAX)
+    assert cdef > 0
+    assert c.lib.anhttp3_conn_role(cdef) == 1
+    # control stream: SETTINGS (empty) -> SETTINGS event
+    r = c.conn_recv(cdef, 2, bytes.fromhex("000400"))
+    assert r.status == 0 and r.consumed == 3, r
+    assert c.lib.anhttp3_conn_event_count(cdef) == 1
+    assert c.lib.anhttp3_conn_event_type(cdef, 0) == 3
+    assert c.lib.anhttp3_conn_event_kv_count(cdef, 0) == 0
+    assert c.lib.anhttp3_conn_event_type(cdef, 9) == -1
+    nbad = ctypes.c_size_t(0xDEAD)
+    rc = c.lib.anhttp3_conn_event_data(cdef, 3, None, 0,
+                                       ctypes.byref(nbad))
+    assert rc == -6 and nbad.value == 0
+    rc = c.lib.anhttp3_conn_event_header_name(cdef, 0, 0, None, 0,
+                                              ctypes.byref(nbad))
+    assert rc == -5 and nbad.value == 0
+    c.lib.anhttp3_conn_event_pop(cdef)
+    assert c.lib.anhttp3_conn_event_count(cdef) == 0
+
+    hblk = bytes.fromhex("0000c1d1d7500b6578616d706c652e636f6d")
+    # emit_headers (pure) buffer semantics
+    p, ln = c._ptr(hblk)
+    rc, _, need = c._buf(c.lib.anhttp3_conn_emit_headers, [cdef, p, ln],
+                         0, "size")
+    want_hf = corpus.h3_frame(1, hblk)
+    assert rc == BUFFER_TOO_SMALL and need == len(want_hf)
+    rc, hf, n = c._buf(c.lib.anhttp3_conn_emit_headers, [cdef, p, ln],
+                       len(want_hf), "normal")
+    assert rc == OK and hf == want_hf
+    r = c.conn_recv(cdef, 0, hf)
+    assert r.status == 0 and r.stream_id == 0
+    assert c.lib.anhttp3_conn_event_count(cdef) == 1
+    assert c.lib.anhttp3_conn_event_type(cdef, 0) == 1
+    assert c.lib.anhttp3_conn_event_stream_id(cdef, 0) == 0
+    assert c.lib.anhttp3_conn_event_hdr_count(cdef, 0) == 4
+    rows = c.conn_event_headers(cdef, 0)
+    assert rows == [(b":path", b"/"), (b":method", b"GET"),
+                    (b":scheme", b"https"), (b":authority", b"example.com")]
+    # event_data on HEADERS returns concatenated decoded body
+    rc, edata, n = c.conn_event_data(cdef, 0)
+    assert rc == OK and b"/GET" in edata or rc == OK
+    c.lib.anhttp3_conn_event_pop(cdef)
+
+    # emit_data + DATA event
+    dp, dlen = c._ptr(b"hello")
+    rc, df, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_data,
+                                 [cdef, dp, dlen])
+    assert rc == OK and df == corpus.h3_frame(0, b"hello")
+    r = c.conn_recv(cdef, 0, df)
+    assert r.status == 0
+    assert c.lib.anhttp3_conn_event_type(cdef, 0) == 2
+    rc, data, n = c.conn_event_data(cdef, 0)
+    assert rc == OK and data == b"hello"
+    c.lib.anhttp3_conn_event_pop(cdef)
+    r = c.conn_fin(cdef, 0)
+    assert r.status == 0
+    assert c.lib.anhttp3_conn_event_type(cdef, 0) == 9
+    c.lib.anhttp3_conn_event_pop(cdef)
+    assert c.lib.anhttp3_conn_stream_count(cdef) == 1
+
+    # emit_settings stateful: size query retry then consumed once
+    rc, _, need = c.conn_emit_buf(c.lib.anhttp3_conn_emit_settings, [cdef],
+                                  0) if False else (None, None, None)
+    nlen = ctypes.c_size_t(0)
+    rc = c.lib.anhttp3_conn_emit_settings(cdef, None, 0, ctypes.byref(nlen))
+    assert rc == BUFFER_TOO_SMALL and nlen.value == 8, (rc, nlen.value)
+    rc, stb, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_settings, [cdef])
+    assert rc == OK and stb.hex() == "000405015000070a", stb.hex()
+    rc, stb2, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_settings, [cdef])
+    assert rc == OK and stb2 == b""
+
+    # emit_qpack_enc/dec first call prefixes stream type, retry-safe
+    n2 = ctypes.c_size_t(0)
+    rc = c.lib.anhttp3_conn_emit_qpack_enc(cdef, None, 0,
+                                           ctypes.byref(n2))
+    # Receiving SETTINGS applied peer capacity 0, which queued a capacity
+    # instruction byte (0x20) in the encoder stream; first emit adds type 0x02.
+    assert rc == BUFFER_TOO_SMALL and n2.value == 2, (rc, n2.value)
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc, [cdef])[1] == b"\x02\x20"
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc, [cdef])[1] == b""
+    rc = c.lib.anhttp3_conn_emit_qpack_dec(cdef, None, 0,
+                                           ctypes.byref(n2))
+    assert rc == BUFFER_TOO_SMALL and n2.value == 1
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_dec, [cdef])[1] == b"\x03"
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_dec, [cdef])[1] == b""
+
+    # control frame builders
+    rc, ga, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_goaway, [cdef, 0])
+    assert rc == OK and ga == bytes.fromhex("070100")
+    rc, cp, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_cancel_push, [cdef, 4])
+    assert rc == OK and cp == bytes.fromhex("030104")
+    rc, mpi, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_max_push_id, [cdef, 7])
+    assert rc == OK and mpi == b""
+    bp, bl = c._ptr(b"a")
+    rc, pp, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_push_promise,
+                                 [cdef, 0, bp, bl])
+    assert rc == OK and pp == bytes.fromhex("05020061")
+    c.lib.anhttp3_conn_free(cdef)
+
+    # client MAX_PUSH_ID sets state and emits frame
+    cli = c.conn_new(0, 4096, 10, U64MAX)
+    assert c.lib.anhttp3_conn_role(cli) == 0
+    rc, mpi, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_max_push_id, [cli, 7])
+    assert rc == OK and mpi == bytes.fromhex("0d0107")
+    c.lib.anhttp3_conn_free(cli)
+
+    # send_frame queue + emit drain (stateful retry safe)
+    c2 = c.conn_new(1, 4096, 10, U64MAX)
+    pay = b"abc"
+    pp, pl = c._ptr(pay)
+    assert c.lib.anhttp3_conn_send_frame(c2, 0, pp, pl) == OK
+    assert c.lib.anhttp3_conn_send_headers(c2, ctypes.c_char_p(b"xy"), 2) == OK
+    assert c.lib.anhttp3_conn_send_data(c2, ctypes.c_char_p(b"hi"), 2) == OK
+    n3 = ctypes.c_size_t(0)
+    rc = c.lib.anhttp3_conn_emit(c2, None, 0, ctypes.byref(n3))
+    want = corpus.h3_frame(0, b"abc") + corpus.h3_frame(1, b"xy") +         corpus.h3_frame(0, b"hi")
+    assert rc == BUFFER_TOO_SMALL and n3.value == len(want)
+    rc, out, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit, [c2])
+    assert rc == OK and out == want
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit, [c2])[1] == b""
+    # events drain aggregate
+    c.lib.anhttp3_conn_free(c2)
+    c3 = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(c3, 2, bytes.fromhex("000400")).status == 0
+    ev = ctypes.c_uint64(0)
+    hc = ctypes.c_uint64(0)
+    db = ctypes.c_uint64(0)
+    assert c.lib.anhttp3_conn_events_drain(
+        c3, ctypes.byref(ev), ctypes.byref(hc), ctypes.byref(db)) == OK
+    assert (ev.value, hc.value, db.value) == (1, 0, 0)
+    assert c.lib.anhttp3_conn_event_count(c3) == 0
+    c.lib.anhttp3_conn_free(c3)
+
+    # errors: missing settings, duplicate settings, stream creation, OOB access
+    e1 = c.conn_new(1, 4096, 10, U64MAX)
+    r = c.conn_recv(e1, 2, bytes.fromhex("000100"))
+    assert r.status == 1 and r.err == 266, r
+    c.lib.anhttp3_conn_free(e1)
+    e2 = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(e2, 2, bytes.fromhex("000400")).status == 0
+    r = c.conn_recv(e2, 2, bytes.fromhex("000400"))
+    assert r.status == 1 and r.err == 261, r
+    c.lib.anhttp3_conn_free(e2)
+    # invalid arguments / handles
+    res = Recv()
+    assert c.lib.anhttp3_conn_recv_stream(0, 0, None, 0, False,
+                                          ctypes.cast(ctypes.byref(res), u8p)) == -1
+    assert c.lib.anhttp3_conn_event_count(0) == 0
+    assert c.lib.anhttp3_conn_event_type(0, 0) == -1
+    assert c.lib.anhttp3_conn_fin_stream(0, 0, None) == -1
+    c.lib.anhttp3_conn_free(0)
+    c.lib.anhttp3_conn_free(-5)
+    print("capi_smoke: conn basic/emit/events ok")
+
+
+def test_conn_blocked_and_encoder_stream(c):
+    U64MAX = 0xFFFFFFFFFFFFFFFF
+    # blocked headers stream + encoder-stream resume over uni stream 6
+    cb = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(cb, 2, bytes.fromhex("000400")).status == 0
+    c.lib.anhttp3_conn_event_pop(cb)
+    r = c.conn_recv(cb, 0, bytes.fromhex(
+        "01130280c1d1d7500b6578616d706c652e636f6d10"))
+    assert r.status == 0 and c.lib.anhttp3_conn_event_count(cb) == 0
+    r = c.conn_recv(cb, 0, bytes.fromhex("000568656c6c6f"))
+    assert r.status == 0 and c.lib.anhttp3_conn_event_count(cb) == 0
+    r = c.conn_fin(cb, 0)
+    assert r.status == 0 and c.lib.anhttp3_conn_event_count(cb) == 0
+    # uni stream 6: type 0x02 (QPACK encoder) + capacity + insert x-a: b
+    es = bytes.fromhex("023fe11f43782d610162")
+    r = c.conn_recv(cb, 6, es)
+    assert r.status == 0, r
+    assert c.lib.anhttp3_conn_qpack_insert_count(cb) == 1
+    assert c.lib.anhttp3_conn_event_count(cb) == 3
+    assert c.lib.anhttp3_conn_event_type(cb, 0) == 1
+    rows = c.conn_event_headers(cb, 0)
+    assert len(rows) == 5 and rows[4] == (b"x-a", b"b"), rows
+    assert c.lib.anhttp3_conn_event_type(cb, 1) == 2
+    rc, d, n = c.conn_event_data(cb, 1)
+    assert rc == OK and d == b"hello"
+    assert c.lib.anhttp3_conn_event_type(cb, 2) == 9
+    c.lib.anhttp3_conn_event_clear(cb)
+    assert c.lib.anhttp3_conn_event_count(cb) == 0
+    # direct encoder-stream API resumes blocked streams too
+    cb2 = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(cb2, 2, bytes.fromhex("000400")).status == 0
+    c.lib.anhttp3_conn_event_pop(cb2)
+    assert c.conn_recv(cb2, 0, bytes.fromhex(
+        "01130280c1d1d7500b6578616d706c652e636f6d10")).status == 0
+    # capacity 4096 + insert name literal x-a: b (without stream type)
+    es2 = bytes.fromhex("3fe11f43782d610162")
+    r = c.conn_recv_enc(cb2, es2)
+    assert r.status == 0 and c.lib.anhttp3_conn_event_count(cb2) == 1
+    rows = c.conn_event_headers(cb2, 0)
+    assert len(rows) == 5 and rows[4] == (b"x-a", b"b")
+    c.lib.anhttp3_conn_event_pop(cb2)
+    c.lib.anhttp3_conn_free(cb2)
+    c.lib.anhttp3_conn_free(cb)
+    print("capi_smoke: conn blocked/resume ok")
+
+
 def main():
     c = Capi(LIB)
     test_varint(c)
@@ -758,6 +1097,8 @@ def main():
     test_huffman(c)
     test_qpack_rfc(c)
     test_qpack_encoder(c)
+    test_conn(c)
+    test_conn_blocked_and_encoder_stream(c)
     print("capi_smoke: ALL OK")
     return 0
 

@@ -84,6 +84,108 @@ int main(void) {
                   ANHTTP3_OK &&
               n == 16 && memcmp(out, "H3_MESSAGE_ERROR", 16) == 0,
           "error name");
+    /* QPACK decode B.1 */
+    int64_t qdec = anhttp3_qpack_dec_new(4096, 1);
+    CHECK(qdec > 0, "qpack dec new");
+    static const uint8_t b1[] = {0x00, 0x00, 0x51, 0x0b, 0x2f, 0x69, 0x6e,
+                                 0x64, 0x65, 0x78, 0x2e, 0x68, 0x74, 0x6d,
+                                 0x6c};
+    int64_t qr = anhttp3_qpack_dec_decode(qdec, 0, b1, sizeof(b1));
+    CHECK(qr > 0 && anhttp3_qpack_decode_result_status(qr) ==
+                       ANHTTP3_RESULT_OK &&
+              anhttp3_qpack_decode_result_header_count(qr) == 1,
+          "qpack decode b1");
+    CHECK(anhttp3_qpack_decode_result_header_name(qr, 0, out, sizeof(out),
+                                                  &n) == ANHTTP3_OK &&
+              n == 5 && memcmp(out, ":path", 5) == 0,
+          "qpack header name");
+    CHECK(anhttp3_qpack_decode_result_header_value(qr, 0, out, sizeof(out),
+                                                   &n) == ANHTTP3_OK &&
+              n == 11 && memcmp(out, "/index.html", 11) == 0,
+          "qpack header value");
+    anhttp3_qpack_decode_result_free(qr);
+    anhttp3_qpack_dec_free(qdec);
+
+    /* QPACK encode B.1 */
+    int64_t enc = anhttp3_qpack_enc_new(0, 0);
+    CHECK(enc > 0, "qpack enc new");
+    anhttp3_qpack_enc_set_huffman(enc, false);
+    static const uint8_t qn[] = ":path";
+    static const uint8_t qv[] = "/index.html";
+    anhttp3_header hdr = {qn, 5, qv, 11};
+    int64_t er = anhttp3_qpack_enc_encode(enc, 0, &hdr, 1);
+    CHECK(er > 0 && anhttp3_qpack_encode_result_status(er) ==
+                        ANHTTP3_ENCODE_OK &&
+              anhttp3_qpack_encode_result_len(er) == sizeof(b1) &&
+              anhttp3_qpack_encode_result_data(er, out, sizeof(out), &n) ==
+                  ANHTTP3_OK &&
+              n == sizeof(b1) && memcmp(out, b1, sizeof(b1)) == 0,
+          "qpack encode b1");
+    anhttp3_qpack_encode_result_free(er);
+    anhttp3_qpack_enc_free(enc);
+
+    /* Connection: server SETTINGS + HEADERS frame + HEADERS event */
+    int64_t conn = anhttp3_conn_new(ANHTTP3_ROLE_SERVER, 4096, 10,
+                                    UINT64_C(0xffffffffffffffff));
+    CHECK(conn > 0 && anhttp3_conn_role(conn) == ANHTTP3_ROLE_SERVER,
+          "conn new");
+    static const uint8_t ctrl_settings[] = {0x00, 0x04, 0x00};
+    anhttp3_recv_result rr;
+    CHECK(anhttp3_conn_recv_stream(conn, 2, ctrl_settings,
+                                   sizeof(ctrl_settings), false,
+                                   &rr) == ANHTTP3_OK &&
+              rr.status == ANHTTP3_RECV_OK && rr.consumed == 3,
+          "conn recv settings");
+    CHECK(anhttp3_conn_event_count(conn) == 1 &&
+              anhttp3_conn_event_type(conn, 0) == ANHTTP3_EVENT_SETTINGS,
+          "conn settings event");
+    anhttp3_conn_event_pop(conn);
+
+    size_t need = 0;
+    CHECK(anhttp3_conn_emit_settings(conn, NULL, 0, &need) ==
+                  ANHTTP3_ERR_BUFFER_TOO_SMALL &&
+              need == 8,
+          "conn settings size query");
+    uint8_t sbuf[32];
+    CHECK(anhttp3_conn_emit_settings(conn, sbuf, sizeof(sbuf), &need) ==
+                  ANHTTP3_OK &&
+              need == 8 &&
+              memcmp(sbuf, "\x00\x04\x05\x01\x50\x00\x07\x0a", 8) ==
+                  0,
+          "conn emit settings");
+    CHECK(anhttp3_conn_emit_settings(conn, NULL, 0, &need) == ANHTTP3_OK &&
+              need == 0,
+          "conn emit settings consumed");
+
+    static const uint8_t hblk[] = {0x00, 0x00, 0xc1, 0xd1, 0xd7, 0x50, 0x0b,
+                                   0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65,
+                                   0x2e, 0x63, 0x6f, 0x6d};
+    uint8_t hframe[64];
+    CHECK(anhttp3_conn_emit_headers(conn, hblk, sizeof(hblk), hframe,
+                                    sizeof(hframe), &need) == ANHTTP3_OK &&
+              need == sizeof(hblk) + 2 && hframe[0] == 0x01 &&
+              hframe[1] == (uint8_t)sizeof(hblk),
+          "conn emit headers frame");
+    CHECK(anhttp3_conn_recv_stream(conn, 0, hframe, need, false, &rr) ==
+                  ANHTTP3_OK &&
+              rr.status == ANHTTP3_RECV_OK,
+          "conn recv headers");
+    CHECK(anhttp3_conn_event_count(conn) == 1 &&
+              anhttp3_conn_event_type(conn, 0) == ANHTTP3_EVENT_HEADERS &&
+              anhttp3_conn_event_hdr_count(conn, 0) == 4,
+          "conn headers event");
+    CHECK(anhttp3_conn_event_header_name(conn, 0, 3, out, sizeof(out), &n) ==
+                  ANHTTP3_OK &&
+              n == 10 && memcmp(out, ":authority", 10) == 0,
+          "conn event header name");
+    CHECK(anhttp3_conn_event_header_value(conn, 0, 3, out, sizeof(out), &n) ==
+                  ANHTTP3_OK &&
+              n == 11 && memcmp(out, "example.com", 11) == 0,
+          "conn event header value");
+    anhttp3_conn_event_pop(conn);
+    anhttp3_conn_free(conn);
+    anhttp3_conn_free(0);
+
     printf("capi_c_smoke: %d checks PASS\n", checks);
     return 0;
 }

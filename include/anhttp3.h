@@ -318,6 +318,87 @@ uint64_t anhttp3_qpack_encode_result_len(int64_t result);
 int64_t anhttp3_qpack_encode_result_data(int64_t result, uint8_t *out,
                                          size_t cap, size_t *out_len);
 
+/* HTTP/3 connection state machine (sans-IO). recv calls copy input; the
+ * returned anhttp3_recv_result.status is 0 ok, 1 connection error, 2 stream
+ * error; the C function itself returns 0 or a negative argument/memory error. */
+int64_t anhttp3_conn_new(uint64_t role, uint64_t max_table_capacity,
+                         uint64_t max_blocked_streams,
+                         uint64_t max_field_section_size);
+void anhttp3_conn_free(int64_t conn);
+uint64_t anhttp3_conn_role(int64_t conn);
+uint64_t anhttp3_conn_stream_count(int64_t conn);
+uint64_t anhttp3_conn_qpack_insert_count(int64_t conn);
+int64_t anhttp3_conn_set_request_method(int64_t conn, uint64_t stream_id,
+                                        bool is_head, bool is_connect);
+int64_t anhttp3_conn_recv_stream(int64_t conn, uint64_t stream_id,
+                                 const uint8_t *data, size_t len, bool fin,
+                                 anhttp3_recv_result *res);
+int64_t anhttp3_conn_fin_stream(int64_t conn, uint64_t stream_id,
+                                anhttp3_recv_result *res);
+int64_t anhttp3_conn_recv_encoder_stream(int64_t conn, const uint8_t *data,
+                                         size_t len,
+                                         anhttp3_recv_result *res);
+int64_t anhttp3_conn_cancel_stream(int64_t conn, uint64_t stream_id);
+
+/* Queued connection events (idx 0 is the oldest; pop advances). */
+uint64_t anhttp3_conn_event_count(int64_t conn);
+int64_t anhttp3_conn_event_type(int64_t conn, size_t idx);
+uint64_t anhttp3_conn_event_stream_id(int64_t conn, size_t idx);
+uint64_t anhttp3_conn_event_flags(int64_t conn, size_t idx);
+uint64_t anhttp3_conn_event_id(int64_t conn, size_t idx);
+uint64_t anhttp3_conn_event_hdr_count(int64_t conn, size_t idx);
+uint64_t anhttp3_conn_event_kv_count(int64_t conn, size_t idx);
+uint64_t anhttp3_conn_event_kv_id(int64_t conn, size_t idx, size_t j);
+uint64_t anhttp3_conn_event_kv_value(int64_t conn, size_t idx, size_t j);
+int64_t anhttp3_conn_event_data(int64_t conn, size_t idx, uint8_t *out,
+                                size_t cap, size_t *out_len);
+int64_t anhttp3_conn_event_header_name(int64_t conn, size_t idx, size_t j,
+                                       uint8_t *out, size_t cap,
+                                       size_t *out_len);
+int64_t anhttp3_conn_event_header_value(int64_t conn, size_t idx, size_t j,
+                                        uint8_t *out, size_t cap,
+                                        size_t *out_len);
+void anhttp3_conn_event_pop(int64_t conn);
+void anhttp3_conn_event_clear(int64_t conn);
+int64_t anhttp3_conn_events_drain(int64_t conn, uint64_t *out_events,
+                                  uint64_t *out_headers,
+                                  uint64_t *out_data);
+
+/* Outbound frames. emit_* use caller-buffer semantics; stateful emitters do
+ * not advance state on size query/BUFFER_TOO_SMALL. send_* queues into the
+ * connection outbound buffer drained by anhttp3_conn_emit (returns 0/negative). */
+int64_t anhttp3_conn_emit_headers(int64_t conn, const uint8_t *block,
+                                  size_t block_len, uint8_t *out, size_t cap,
+                                  size_t *out_len);
+int64_t anhttp3_conn_emit_data(int64_t conn, const uint8_t *data,
+                               size_t data_len, uint8_t *out, size_t cap,
+                               size_t *out_len);
+int64_t anhttp3_conn_emit_goaway(int64_t conn, uint64_t id, uint8_t *out,
+                                 size_t cap, size_t *out_len);
+int64_t anhttp3_conn_emit_cancel_push(int64_t conn, uint64_t id, uint8_t *out,
+                                      size_t cap, size_t *out_len);
+int64_t anhttp3_conn_emit_max_push_id(int64_t conn, uint64_t id,
+                                      uint8_t *out, size_t cap,
+                                      size_t *out_len);
+int64_t anhttp3_conn_emit_push_promise(int64_t conn, uint64_t push_id,
+                                       const uint8_t *block, size_t block_len,
+                                       uint8_t *out, size_t cap,
+                                       size_t *out_len);
+int64_t anhttp3_conn_emit_settings(int64_t conn, uint8_t *out, size_t cap,
+                                   size_t *out_len);
+int64_t anhttp3_conn_emit_qpack_enc(int64_t conn, uint8_t *out, size_t cap,
+                                    size_t *out_len);
+int64_t anhttp3_conn_emit_qpack_dec(int64_t conn, uint8_t *out, size_t cap,
+                                    size_t *out_len);
+int64_t anhttp3_conn_emit(int64_t conn, uint8_t *out, size_t cap,
+                          size_t *out_len);
+int64_t anhttp3_conn_send_frame(int64_t conn, uint64_t ftype,
+                                const uint8_t *payload, size_t payload_len);
+int64_t anhttp3_conn_send_headers(int64_t conn, const uint8_t *block,
+                                  size_t block_len);
+int64_t anhttp3_conn_send_data(int64_t conn, const uint8_t *data,
+                               size_t data_len);
+
 #ifdef __cplusplus
 }
 #endif
