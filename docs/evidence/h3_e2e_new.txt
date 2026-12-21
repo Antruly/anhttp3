@@ -1,0 +1,17 @@
+$ g++ ... h3_e2e.cpp against build/libanhttp3.so + h3-e2e/lib/libanquic.so
+$ cd /home/zwy/projects/h3-e2e && ulimit -v 2000000; timeout 300 /tmp/h3_e2e_new
+anquic ABI=1 anhttp3 ABI=1
+[PASS] T01_quic_handshake_tls13_h3_settings | hs=ok confirmed=ok alpn(cli=h3/2,srv=h3/2) cid_lens(cli=8/8,srv=8/8) app_secret_lens(cli_tx=32,cli_rx=32,srv_tx=32,srv_rx=32) dgrams(c2s=12,s2c=13) bytes(c2s=2845,s2c=4577) h3_streams=cli ctrl(sid=2 000405015000070a) enc(sid=6 02) dec(sid=10 03); srv ctrl(sid=3 000405015000070a) enc(sid=7 02) dec(sid=11 03); peer_settings: cli(qcap=4096, blocked=10) srv(qcap=4096, blocked=10) settings_events(cli=1,srv=1)
+[PASS] T02_get_response_and_connection_reuse | streams=0,4 req_block=13B/0000d1d75086a0e41d139d09c1 rsp_block=8B/0000d9f554023138 body1=18B 'hello h3 over quic' body2=15B fin=1 dgrams_delta=18 status(200)
+[PASS] T03_post_request_body | stream=0 req_body=4096B(data_events=1,first=0b30557a) req_block=23B rsp_block=8B rsp_body=4096B match=1
+[PASS] T04_three_concurrent_request_streams | sid=0(path=/c/one,body=5B,ok=1) sid=4(path=/c/two,body=777B,ok=1) sid=8(path=/c/three,body=2049B,ok=1) distinct_sids=1
+[PASS] T05_qpack_dynamic_table_bidirectional | stream=0 cli_enc_stream_delta=27B insert_count(cli=1,srv_dec=1) req_block=19B/0200d1d75086a0e41d139d0951042f64796e80 srv_enc_stream_written=28 rsp_block=7B/0200d980540132 dec_stream_bytes(cli=2,srv=2) dec_stream_hex(cli=030180,srv=030180) known_received(cli=1,srv=1)
+[PASS] T06_large_body_64k_fragmentation | rsp sid=0 len=65536/65536 data_events=5 match=1 s2c_dgrams=76 s2c_bytes=68094 c2s_ack_dgrams=4 | req sid=4 len=65536/65536 data_events=5 match=1 c2s_dgrams=75 c2s_bytes=68088 s2c_ack_dgrams=5 first4=0386098c last4=e669ec6f
+[PASS] T07_empty_body_response | stream=0 status=204 body_len=0 end_stream=1 quic_fin=1
+[PASS] T08_trailers_and_end_stream | stream=0 status=200 body=5B trailer_flag=1 trailer=done end_stream=1
+[PASS] T09_goaway_control_frame | frame=3B/070108 client_goaway_id=8 expect=8 conn_complete=1
+[PASS] T10_invalid_h3_data_before_headers | sent=000474657374 srv_errors=h3 recv sid=0 status=1 err=261; h3 fin sid=0 status=1 err=261 expected_err=261
+[PASS] T11_handshake_reject_wrong_ca | hs_complete(cli=0,srv=0) cli(closed=1,closing=1,code=0x130,closed_event=1,code=0x130) srv(closed=0,closing=1) errors(cli=anq_conn_recv transport_error=304 len=397;srv=)
+[PASS] T12_alpn_mismatch_rejected | client_alpn=not-h3 server_alpn=h3 hs_complete(cli=0,srv=0) cli(closed=0,closing=1,code=0x178,neg_alpn=0) srv(closed=0,closing=1,code=0x178,neg_alpn=0) errors(cli=;srv=anq_conn_recv transport_error=376 len=1223)
+[PASS] T13_application_close | close_app_rc=0 cli(closed=1,closing=1,err=0x100) srv(closed=1,closing=1,closed_event=1,code=0x100) errors(cli=;srv=)
+SUMMARY: 13 PASS, 0 FAIL, 13 total

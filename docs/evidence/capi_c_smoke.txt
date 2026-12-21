@@ -1,0 +1,1 @@
+capi_c_smoke: 52 checks PASS

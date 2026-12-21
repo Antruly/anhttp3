@@ -9,8 +9,17 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Outbound HTTP/3 lifecycle and extension surface (AnLang + C ABI): submit
+  request/response/info/trailers/data, zero-copy `writev_stream` borrowing,
+  write/ack offsets, block/unblock, stream user data, close and graceful
+  shutdown/GOAWAY drain; lifecycle events; full local/remote SETTINGS including
+  ENABLE_CONNECT_PROTOCOL/H3_DATAGRAM/custom entries and SETTINGS-gated extended
+  CONNECT; push promise submission, push stream receive/send lifecycle,
+  MAX_PUSH_ID and CANCEL_PUSH; ORIGIN and PRIORITY_UPDATE/PUSH validation,
+  events and submission; H3_DATAGRAM frame encode/decode with Quarter Stream ID
+  context and DATAGRAM events.
 - C ABI shared library: `make lib` builds `build/libanhttp3.so` from
-  `src/capi.anl` with public header `include/anhttp3.h` (107 exported
+  `src/capi.anl` with public header `include/anhttp3.h` (158 exported
   `anhttp3_*` symbols): QUIC varint/frame/SETTINGS builders and parser, RFC
   7541 Huffman codec, QPACK decoder/encoder/pair handles (static/dynamic
   tables, Huffman, blocked streams/resume/cancel, encoder/decoder streams,
@@ -23,11 +32,21 @@ Entries are generated from conventional commit subjects.
 - C ABI tests and microbenchmark: `tests/capi_smoke.py` (ctypes vectors,
   buffer/invalid-handle checks, corpus parity: 2121/2121 QPACK decoder,
   885/885 connection and 492/492 encoder cases against the AnLang CLIs),
-  `tests/capi_c_smoke.c` (43 C11 checks), and `make bench-capi`
+  `tests/capi_c_smoke.c` (52 C11 checks), `tests/lifecycle_test.anl` and
+  the new lifecycle/push/extension/datagram C ABI tests, plus `make bench-capi`
   (`tests/bench/bench_capi.c` + `tests/bench/run_capi_bench.py`) over
   `tests/bench/bench_data.bin` with ns/op and Callgrind Ir/op (not an
   HttpArena result); `docs/C_API.md` documents ownership/retention, semantics,
   threading, gaps and results.
+- Benchmark extension: shared benchmark data appends a never-index QPACK
+  block (existing 15 sections unchanged); adds `qpack_decode_never_index`,
+  `qpack_encode_never_index`, `submit_request_writev`, `submit_response_writev`,
+  `graceful_shutdown_drain`, `full_request_roundtrip`, `push_promise_stream`
+  and `datagram_send_recv` workloads plus C ABI `conn_submit_writev`. Round 7
+  results and raw logs are recorded in `docs/BENCHMARKS.md` and
+  `docs/evidence/`: original 10 remain >=2.33x; never-index and shutdown pass
+  >=2x; submit/response/full-roundtrip are below 2x (0.90x/0.63x/1.06x) and
+  peak RSS is 18.2 vs 17.8 MiB, recorded honestly.
 - Connection internal QPACK encoder API (C and AnLang): 13 new
   `anhttp3_conn_*` exports (`qpack_enc_set_huffman/set_auto_insert`,
   `qpack_enc_insert_literal`, `qpack_enc_insert_name_ref_static/dynamic`,

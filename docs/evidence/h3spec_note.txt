@@ -1,0 +1,10 @@
+h3spec was not run in this round.
+Local inspection found only old artifacts (no h3spec test executable):
+  /home/zwy/mintSet/build/h3spec-run/h3spec-fix3.log (old run: 86 examples, 5 failures)
+  /home/zwy/mintSet/build/h3spec-run/gdb-run.log (h3_min_server aborts with
+    ngtcp2_conn.c:3618 assertion `conn->negotiated_version' failed)
+  /home/zwy/mintSet/build/h3spec-lib (ngtcp2/nghttp3/uvcpp build directory only)
+No h3spec binary was found under /home/zwy or on PATH, and the local QUIC
+test server artifact crashes during failure injection, so no new h3spec
+result is claimed. Interop evidence used instead: h3-e2e new-run raw log in
+docs/evidence/h3_e2e_new.txt plus nghttp3 differential/split suites.

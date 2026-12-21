@@ -4,7 +4,7 @@ anhttp3 ships a C ABI shared library (`build/libanhttp3.so`) for C, C++,
 Python and other runtimes that need the HTTP/3 frame/stream state machine
 (RFC 9114) and QPACK codec (RFC 9204) without embedding the AnLang toolchain.
 The implementation lives in [`src/capi.anl`](../src/capi.anl)
-(`(module anhttp3.capi)`) and exports 107 plain C symbols with the `anhttp3_`
+(`(module anhttp3.capi)`) and exports 158 plain C symbols with the `anhttp3_`
 prefix. Public declarations are in [`include/anhttp3.h`](../include/anhttp3.h).
 
 Scope: Linux ELF x86-64 (System V LP64 ABI), 64-bit `size_t` / pointers.
@@ -40,7 +40,7 @@ cc -std=c11 -Iinclude app.c -Lbuild -lanhttp3 -Wl,-rpath,'$ORIGIN' -o app
 Include `anhttp3.h` from C++ (`extern "C"` guards are present) or load the
 library with `ctypes.CDLL("build/libanhttp3.so")` from Python.
 
-## Exported symbols (107)
+## Exported symbols (158)
 
 ```text
 Library/frame/huffman:
@@ -115,6 +115,33 @@ HTTP/3 connection:
   anhttp3_conn_emit_qpack_dec, anhttp3_conn_emit
   anhttp3_conn_send_frame, anhttp3_conn_send_headers,
   anhttp3_conn_send_data
+  anhttp3_conn_encode_headers_flags
+  anhttp3_qpack_enc_encode_flags, anhttp3_qpack_decode_result_header_flag
+  anhttp3_conn_set_lifecycle_events, anhttp3_conn_state
+  anhttp3_conn_is_ready, anhttp3_conn_is_closed, anhttp3_conn_close
+  anhttp3_conn_set_local_setting, anhttp3_conn_local_setting,
+  anhttp3_conn_remote_setting
+  anhttp3_conn_bind_control_stream, anhttp3_conn_bind_qpack_streams
+  anhttp3_conn_submit_request, anhttp3_conn_submit_response,
+  anhttp3_conn_submit_info, anhttp3_conn_submit_trailers,
+  anhttp3_conn_submit_data, anhttp3_conn_end_stream
+  anhttp3_conn_writev_stream, anhttp3_conn_add_write_offset,
+  anhttp3_conn_add_ack_offset, anhttp3_conn_update_ack_offset,
+  anhttp3_conn_stream_write_offset, anhttp3_conn_stream_ack_offset,
+  anhttp3_conn_stream_queued_len, anhttp3_conn_is_stream_flushed,
+  anhttp3_conn_is_stream_writable, anhttp3_conn_block_stream,
+  anhttp3_conn_unblock_stream, anhttp3_conn_shutdown_stream_write,
+  anhttp3_conn_shutdown_stream_read, anhttp3_conn_set_stream_user_data,
+  anhttp3_conn_get_stream_user_data, anhttp3_conn_close_stream
+  anhttp3_conn_emit_control, anhttp3_conn_submit_shutdown_notice,
+  anhttp3_conn_shutdown, anhttp3_conn_is_drained,
+  anhttp3_conn_shutdown_started, anhttp3_conn_goaway_id,
+  anhttp3_conn_bidi_stream_count
+  anhttp3_conn_submit_push_promise, anhttp3_conn_cancel_push,
+  anhttp3_conn_push_stream_id, anhttp3_conn_push_state,
+  anhttp3_conn_submit_max_push_id
+  anhttp3_conn_submit_origin, anhttp3_conn_submit_priority_update,
+  anhttp3_conn_send_datagram, anhttp3_conn_recv_datagram
 ```
 
 ## Return codes and constants
@@ -433,6 +460,65 @@ updates all refer to the same encoder state (no split state):
   stream to both the connection and a standalone encoder, and do not create a
   second outbound encoder for the same connection.
 
+### Outbound submission, lifecycle, push, extensions and datagrams
+
+The connection owns an outbound stream map keyed by stream id. `submit_*`
+functions return `0` on success, a negative `anhttp3_rc` for local/argument
+errors, or a positive HTTP/3 error code when headers or state violate RFC
+9114/9220/9297 (for example `270` invalid headers, `264` bad push id,
+`261` DATAGRAM not negotiated).
+
+- `submit_request(conn, stream_id, headers, header_count, has_body, user_data)`
+  is client-only and validates request headers, encodes them with the internal
+  QPACK encoder, and queues HEADERS on the stream; `has_body == false` queues
+  FIN. `submit_response`, `submit_info` (1xx), and `submit_trailers` are the
+  server response counterparts; `submit_data` queues a DATA frame and optional
+  FIN; `end_stream` queues FIN.
+- `writev_stream(conn, &wr)` selects the next writable stream and returns a
+  zero-copy borrowed view in `wr.data`/`wr.len` (`wr.fin`, `wr.user_data`);
+  the pointer is valid until the next outbound queue mutation or conn free.
+  Call `add_write_offset(conn, sid, n)` after QUIC accepts bytes (or 0 for a
+  zero-length FIN) and `add_ack_offset`/`update_ack_offset` for acknowledged
+  offsets. Offset/flushed/writable/block/unblock/shutdown-stream-write/read,
+  `set/get_stream_user_data`, and `close_stream` expose the stream ledger.
+  `state` is 0 init, 1 ready (peer SETTINGS received), 2 closing, 3 closed;
+  `set_lifecycle_events(true)` enables CONN_READY/CONN_CLOSED/STREAM_CLOSED
+  events (disabled by default for legacy output).
+- `set_local_setting`/`local_setting`/`remote_setting` configure and query
+  SETTINGS (QPACK capacity/blocked, max field section size,
+  ENABLE_CONNECT_PROTOCOL, H3_DATAGRAM, and unknown ids). `emit_settings`
+  includes configured extended/custom settings. `bind_control_stream` and
+  `bind_qpack_streams` register local unidirectional stream ids; queued control
+  frames (SETTINGS/GOAWAY/ORIGIN/PRIORITY_UPDATE/CANCEL_PUSH/MAX_PUSH_ID) drain
+  through `writev_stream` when a control stream is bound, or through
+  `emit_control` otherwise.
+- `submit_shutdown_notice` and `shutdown` queue shutdown-notice and final
+  GOAWAY frames and move state to closing; `is_drained` becomes true once all
+  bidi streams are gone and all outbound/control queues are flushed
+  (`shutdown_started`, `goaway_id`, `bidi_stream_count` also exposed).
+- Push: `submit_push_promise(conn, parent_sid, push_id, headers, count)`
+  validates server role, peer MAX_PUSH_ID, parent stream, request headers and
+  duplicate push ids, queues PUSH_PROMISE on the parent and allocates the next
+  free server-unidirectional stream id (skipping bound control/QPACK ids).
+  The push stream starts with stream type `0x01` + push id. `push_stream_id`/
+  `push_state` (0 promised, 1 opened, 2 closed, 3 cancelled) query the map;
+  `cancel_push` queues CANCEL_PUSH and closes the push stream;
+  `submit_max_push_id` queues MAX_PUSH_ID on clients.
+- Extensions: `submit_origin(conn, origins, origin_count)` queues ORIGIN
+  (server only; each origin is taken from `anhttp3_header.name/name_len`).
+  `submit_priority_update(conn, target_id, is_push, field, field_len)` queues
+  PRIORITY_UPDATE/PRIORITY_UPDATE_PUSH_ID with RFC 9218 field validation.
+  Inbound ORIGIN/PRIORITY_UPDATE emit ORIGIN/PRIORITY_UPDATE events with the
+  raw payload in `event_data`.
+- H3_DATAGRAM (RFC 9297): `send_datagram(conn, stream_id, data, data_len,
+  out, cap, out_len)` builds one HTTP/3 DATAGRAM frame (type `0x30`, length,
+  Quarter Stream ID, payload) for a QUIC DATAGRAM payload and requires both
+  local and remote `H3_DATAGRAM=1`. `recv_datagram(conn, data, data_len, &rr)`
+  parses one frame, emits an `ANHTTP3_EVENT_DATAGRAM` event with `stream_id =
+  qsid * 4`, `event_id = Quarter Stream ID` (the context id), and
+  `event_data = payload`. The library does not own QUIC datagram transport;
+  the caller maps frames to/from QUIC DATAGRAM frames.
+
 ### Events
 
 `anhttp3_conn_event_count(conn)` returns the queue length. For a given `idx`:
@@ -449,6 +535,12 @@ updates all refer to the same encoder state (no split state):
 | FRAME | 8 | reserved/internal |
 | END_STREAM | 9 | `stream_id` |
 | STREAM_CLOSED | 10 | `stream_id` |
+| DATAGRAM | 11 | `stream_id` (`qsid*4`), `event_id` (Quarter Stream ID), `event_data` (payload) |
+| ORIGIN | 12 | `event_id` (origin count), `event_data` (raw length-prefixed payload) |
+| PRIORITY_UPDATE | 13 | `stream_id` (target for request updates, 0 for push), `flags` bit0 = push variant, `event_id` (target id), `event_data` (priority field) |
+| SHUTDOWN | 14 | reserved for local shutdown signalling |
+| CONN_READY | 15 | emitted on first valid peer SETTINGS when lifecycle events enabled |
+| CONN_CLOSED | 16 | `event_id` (32-bit error code) when `close` is called |
 
 Copy accessors (`event_data`, `event_header_name`, `event_header_value`) use
 caller-buffer semantics and return `ANHTTP3_ERR_NO_EVENT` for an out-of-range
@@ -468,9 +560,10 @@ non-NULL out pointers with aggregate event/header-field/data-byte counts.
 - Stateful emitters (retry-safe):
   - `emit_settings` emits the first SETTINGS frame including control stream
     type `0x00`; later calls return empty. Settings come from the local
-    receiver configuration (QPACK max table capacity, blocked streams, max
-    field section size when not `UINT64_MAX`), in the same order as
-    `h3_emit_settings`.
+    configuration (QPACK max table capacity, blocked streams, max field section
+    size when not `UINT64_MAX`, ENABLE_CONNECT_PROTOCOL, H3_DATAGRAM and custom
+    entries configured by `set_local_setting`), in the same order as
+    `h3_emit_settings`; size queries do not consume the frame.
   - `emit_qpack_enc` drains the encoder stream and prepends type `0x02` on the
     first call.
   - `emit_qpack_dec` drains the decoder stream and prepends type `0x03` on the
@@ -522,8 +615,18 @@ exercised by the test suite.
   `build/anhttp3_conn`): 2121/2121 generated QPACK decoder cases, 885/885
   connection cases, and 492/492 encoder (123 field sets × Huffman/auto-insert)
   encode+stream cases match the AnLang CLI output line-for-line;
-- C11 smoke: 43 checks (including QPACK decode/encode, connection events and
-  the internal encoder/decoder-stream flow).
+- outbound lifecycle/push/extensions/datagram flows in
+  `test_conn_lifecycle`: extended/custom SETTINGS, bind control/qpack streams,
+  request/response/1xx/trailers, writev zero-copy borrow and offsets,
+  block/unblock, stream user data, shutdown/drain, push promise/stream/cancel,
+  ORIGIN, PRIORITY_UPDATE, H3_DATAGRAM send/receive and negotiated gating,
+  extended CONNECT accept/reject, and push error codes;
+- `tests/lifecycle_test.anl` exercises the same new AnLang connection surface
+  (outbound writev/offsets, shutdown drain, push, datagram, ORIGIN, priority,
+  extended CONNECT) as a standalone AnLang test binary;
+- C11 smoke: 52 checks (including QPACK decode/encode, connection events,
+  internal encoder/decoder-stream flow, extended settings, submit_request +
+  writev borrow + offsets, shutdown/close and datagram negotiation error).
 
 Latest local results (`make capi-test` after `make build`):
 
@@ -536,11 +639,12 @@ capi_smoke: qpack encoder vectors/errors ok
 capi_smoke: conn basic/emit/events ok
 capi_smoke: conn blocked/resume ok
 capi_smoke: conn internal qpack encoder/decoder stream ok
+capi_smoke: conn lifecycle/push/extension/datagram ok
 capi_smoke: qpack corpus parity 2121/2121 cases match CLI
 capi_smoke: conn corpus parity 885/885 cases match CLI
 capi_smoke: encoder parity 492/492 encode+stream cases match CLI
 capi_smoke: ALL OK
-capi_c_smoke: 43 checks PASS
+capi_c_smoke: 52 checks PASS
 ```
 
 If `build/anhttp3` or `build/anhttp3_conn` is absent, the corresponding CLI
@@ -563,15 +667,20 @@ helper (one-time setup amortised over the workload's iteration count).
 
 | workload | median ns/op | min ns/op | Ir/op | notes |
 | --- | ---: | ---: | ---: | --- |
-| qpack_decode_browser | 1314.8 | 1306.9 | 11305 | prep encoder stream + decode + decoder-stream drain |
-| qpack_decode_100 | 13401.5 | 13075.5 | 111661 | decode 100-header block + free result |
-| qpack_decode_100_copy | 15775.3 | 15231.2 | 138168 | decode + copy all 100 names/values via accessors |
-| qpack_encode_100 | 10458.2 | 10253.2 | 77815 | encode_flat 100 headers + copy block + free result |
-| qpack_encoder_stream | 5185.7 | 5073.8 | 56093 | feed encoder-stream section |
-| huffman_decode | 10589.9 | 10403.5 | 51971 | 4 KiB Huffman text decode via C ABI |
-| frame_parse_headers | 39.8 | 38.8 | 473 | parse single HEADERS frame (input-copy included) |
-| frame_parse_data | 38.5 | 37.8 | 454 | parse single 5-byte DATA frame (input-copy included) |
-| conn_frame_stream | 4411.5 | 4307.3 | 49728 | new conn + SETTINGS + request stream + events drain + free |
+| qpack_decode_browser | 1600.0 | 1091.9 | 10459 | prep encoder stream + decode + decoder-stream drain |
+| qpack_decode_100 | 14108.5 | 10530.5 | 93822 | decode 100-header block + free result |
+| qpack_decode_100_copy | 17408.7 | 12585.1 | 120329 | decode + copy all 100 names/values via accessors |
+| qpack_encode_100 | 14445.0 | 9162.3 | 80127 | encode_flat 100 headers + copy block + free result |
+| qpack_encoder_stream | 6918.2 | 4019.1 | 51543 | feed encoder-stream section |
+| huffman_decode | 9695.0 | 8905.3 | 46517 | 4 KiB Huffman text decode via C ABI |
+| frame_parse_headers | 59.2 | 33.3 | 473 | parse single HEADERS frame (input-copy included) |
+| frame_parse_data | 57.1 | 33.0 | 454 | parse single 5-byte DATA frame (input-copy included) |
+| conn_frame_stream | 6524.6 | 3888.3 | 53160 | new conn + SETTINGS + request stream + events drain + free |
+| conn_submit_writev | 8216.2 | 4789.1 | 65784 | new conn + submit_request + writev borrow + write/ack offsets + free |
+
+Measured on a shared host with load average ~7.5 (18 CPUs); median values are
+higher than earlier quiet-host rounds, while Ir/op is load-independent. Raw
+log: `docs/evidence/bench_capi.txt`.
 
 Compared with the native AnLang benchmark in `docs/BENCHMARKS.md`, the
 C ABI rows are slightly higher because every call copies the input into an
@@ -612,6 +721,21 @@ compiler/stdlib primitives.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is
   documented but not exercised by the test suite; all smoke tests are
   single-threaded.
-- Microbenchmark numbers are from one shared host run; no HttpArena or
-  libuvcpp integration benchmark was performed in this change, and libuvcpp /
-  HttpArena were not modified.
+- Microbenchmark numbers are from one shared host run (load average ~7.5);
+  no HttpArena or libuvcpp integration benchmark was performed in this change,
+  and libuvcpp / HttpArena were not modified.
+- Outbound `writev_stream` borrows a pointer into the connection outbound
+  bytes queue; it is invalidated by the next outbound queue mutation, offset
+  advance or `conn_free`. Event data/header copy accessors remain copy-based;
+  there is no borrowed event pointer API because AnLang exposes no raw string
+  data pointer primitive.
+- H3_DATAGRAM covers HTTP/3 DATAGRAM frame encoding/decoding and event
+  delivery over caller-supplied QUIC DATAGRAM payloads; no QUIC transport,
+  congestion/Ecn/datagram acknowledgement or WebTransport session layer is
+  implemented (nghttp3 1.20.90 also has no DATAGRAM frame API). Push and
+  ORIGIN/PRIORITY_UPDATE have no nghttp3 public-API counterparts in the
+  bundled reference, so those benchmarks are anhttp3-only (N/A ratios).
+- External h3spec was not run: local artifacts contain only old logs and a
+  QUIC server wrapper that aborts in ngtcp2; no runnable h3spec binary was
+  present. Interop evidence is the in-process QUIC/TLS pump run in h3-e2e
+  (13/13 PASS with this library, raw log `docs/evidence/h3_e2e_new.txt`).

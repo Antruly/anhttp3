@@ -1,0 +1,6 @@
+qpack: 2121 cases, 317 differences (317 classified, 0 unexpected)
+  whitelist[qpack_fatal_error_reuse]: 317 (rand_003, rand_004, rand_005, rand_006)
+conn: 885 cases, 11 differences (11 classified, 0 unexpected)
+  whitelist[incomplete_settings_validation_timing]: 8 (conn_fuzz_039, conn_fuzz_101, conn_fuzz_333, conn_fuzz_393)
+  whitelist[nghttp3_push_not_supported]: 3 (cancel_push_no_max, cancel_push_ok, conn_fuzz_506)
+diff_test: 3006 cases, 328 differences, 0 unexpected

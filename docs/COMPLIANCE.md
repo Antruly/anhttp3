@@ -45,6 +45,22 @@ fails `tests/diff_test.py`.
   content-length consistency, GOAWAY monotonicity, MAX_PUSH_ID, CANCEL_PUSH,
   PUSH_PROMISE, unknown frame types, connection-versus-stream error codes, and
   blocked-stream out-of-order resumption.
+- **Outbound, push, extension control frames and datagrams**
+  ([`tests/lifecycle_test.anl`](../tests/lifecycle_test.anl),
+  [`tests/capi_smoke.py`](../tests/capi_smoke.py)): client/server request,
+  response, 1xx and trailer submission; writev borrowing, write/ack offsets,
+  block/unblock, stream user data and close; shutdown notice/final GOAWAY and
+  drain; push promise/stream lifecycle, MAX_PUSH_ID and CANCEL_PUSH; ORIGIN
+  validation/event/emit; PRIORITY_UPDATE/PRIORITY_UPDATE_PUSH_ID parsing with
+  RFC 9218 field validation and event/emit; H3_DATAGRAM SETTINGS negotiation,
+  RFC 9297 DATAGRAM frame encode/decode with Quarter Stream ID context and
+  event delivery; extended CONNECT `:protocol` token validation gated by local
+  (server receive) and remote (client submit) `ENABLE_CONNECT_PROTOCOL`;
+  unknown/GREASE frames ignored while forbidden HTTP/2 frame types and
+  misplaced known frames are rejected. Push streams are now accepted on
+  client-received server unidirectional streams; the nghttp3 differential
+  corpus still differs only in the three documented oracle-push cases below
+  (nghttp3 push is not configured in the oracle).
 - **Huffman codec** ([`src/huffman.anl`](../src/huffman.anl)): a generated
   14-bit little-endian peek table with binary-trie fallback for long codes,
   strict EOS and padding validation, and batched bit-packing output. The
@@ -91,6 +107,7 @@ $ ./tests/run_tests.sh
 == conn_test           conn_test: ALL OK
 == ctest               CONN OK
 == qtest               ALL OK
+== lifecycle_test      lifecycle_test: ALL OK
 == diff_test
 qpack: 2121 cases, 317 differences (317 classified, 0 unexpected)
 conn: 885 cases, 11 differences (11 classified, 0 unexpected)
@@ -100,6 +117,26 @@ encoder_diff_test: 123 cases, 1476 cross-decode checks, 0 failures
 == split_test
 split_test: 3771 split variants (2098 qpack, 1638 conn, 35 blocked), 0 failures
 ```
+
+Raw logs for this round: `docs/evidence/anlang_tests.txt`,
+`docs/evidence/diff_test.txt`, `docs/evidence/encoder_diff_test.txt`,
+`docs/evidence/split_test.txt`, `docs/evidence/capi_smoke.txt`,
+`docs/evidence/capi_c_smoke.txt`. Tests were run as separate processes under
+`ulimit -v 2000000` (binaries) / `ulimit -v 3000000` (oracle/split/C ABI);
+no test process was OOM-killed in this round. The C ABI smoke suite includes
+the new lifecycle/push/extension/datagram coverage and the C11 smoke is
+52 checks; `run_tests.sh` supports `ANH3_ONLY=diff_test,...` for split runs.
+
+**h3spec:** not run in this round. Local inspection found no h3spec executable
+(only old logs under `/home/zwy/mintSet/build/h3spec-run/`, including
+`h3spec-fix3.log` with 86 examples / 5 failures from an earlier session and
+`gdb-run.log` showing the local QUIC server wrapper aborting in
+`ngtcp2_conn.c:3618` on `conn->negotiated_version`); see
+`docs/evidence/h3spec_note.txt`. Interop evidence used instead is the
+in-process QUIC/TLS memory pump run `docs/evidence/h3_e2e_new.txt` (13/13 PASS
+with this library) plus the nghttp3 differential and split suites above.
+This is not a substitute for h3spec or real-network interoperability and is
+not claimed as such.
 
 The differential harness compares verdict/error codes, decoded header lists and
 outbound byte sequences for each command script. The buffer-reuse/fast APIs added

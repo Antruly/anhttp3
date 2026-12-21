@@ -3,6 +3,7 @@
 ## Environment and compiler flags
 
 - Machine: Intel(R) Core(TM) Ultra 5 125H (Linux 6.14.0-37-generic, x86_64, 18 CPUs)
+- Round 7 host load: 7.51 / 7.92 / 8.69 (1/5/15 min) on the shared 18-CPU host; 31.6 GiB RAM total, ~8.6 GiB free; tests/bench run with `ulimit -v 3000000`. Raw host snapshot: `docs/evidence/bench_host_load.txt`.
 - clang: Ubuntu clang 18.1.3 (1ubuntu1); Python 3.14.9
 - AnLang toolchain snapshot: `/home/zwy/projects/http3-refs/toolchain/anlangc` with
   stdlib `/home/zwy/projects/http3-refs/toolchain/std` (`anlangc 0.1.0`). The
@@ -64,13 +65,24 @@ Binary compilation parameters (`make build-bench`):
 | `frame_parse_stream` | request stream: HEADERS + 200 DATA + 200 unknown frames | 200 runs/run (one connection per run) |
 | `request_stream` | 1000 request streams on one connection, each HEADERS+5-byte DATA+FIN, events drained | 5 connections/run (5000 requests) |
 | `data_stream` | one 16 MiB DATA frame fed in 64 KiB chunks (zero-copy slice events) | 4 runs/run |
+| `qpack_decode_never_index` | 100 literal fields with N=1 (never-index) appended as section 15 of bench_data.bin | 400 blocks/run |
+| `qpack_encode_never_index` | same 100-header input encoded with NEVER_INDEX flags on all fields | 400 blocks/run |
+| `submit_request_writev` | one client conn with control/QPACK bound; 200 sequential requests (stream ids 0,4,...), submit_request + writev drain + write offsets | 200 requests/run |
+| `submit_response_writev` | one server conn; feed SETTINGS + 200 request HEADERS frames, submit_response + writev drain per response | 200 responses/run |
+| `graceful_shutdown_drain` | 500 server conns: bind control/QPACK, submit_shutdown_notice + shutdown, drain writev GOAWAY/SETTINGS, is_drained | 500 conns/run |
+| `full_request_roundtrip` | 100 client/server conn pairs: bind ctrl/QPACK, submit request, pump writev to peer, submit response, pump back, drain events | 100 pairs/run |
+| `push_promise_stream` | server conn with client SETTINGS + MAX_PUSH_ID + request, submit PUSH_PROMISE and drain writev (anhttp3 only) | 200 promises/run |
+| `datagram_send_recv` | client/server conns with H3_DATAGRAM negotiated locally/peer; 2000 send_datagram -> recv_datagram + event drain (anhttp3 only) | 2000 frames/run |
 
 The harness performs the same logical work as the nghttp3 C harness: every
 field section is encoded/decoded, every stream byte is fed and every queued
-event is drained (summing header counts and DATA lengths). The payload
-generator, iteration counts, measured workloads and the four-column alternating
-protocol are unchanged. The AnLang harness uses the public caller-buffer and
-fast-path APIs:
+event is drained (summing header counts and DATA lengths). The original 10
+payloads, iteration counts and measured workloads are unchanged (the new
+never-index section was appended after the existing sections; the old 15
+sections are byte-identical). The four-column alternating protocol is
+unchanged. nghttp3 1.20.90/1.21.0-DEV exposes no push-submit or HTTP DATAGRAM
+frame API; those two workloads are anhttp3-only and reported as N/A ratios.
+The AnLang harness uses the public caller-buffer and fast-path APIs:
 
 - `qpack_dec_decode_section_into` / `qpack_enc_encode_into` reuse one bytes
   buffer per loop (the result body/data is a view valid until the next call);
@@ -97,6 +109,65 @@ fast-path APIs:
 - The host is a shared development machine (load average varies; CPU frequency scaling and other benchmark jobs run concurrently); median/min are reported together and the min column shows the uncontended best case.
 
 ## Results (3 x 15 alternating rounds, taskset -c 0)
+
+### Round 7 (full-feature extension)
+
+Run: `REPEATS=3 ROUNDS=15 ./tests/bench/run_bench.sh` under
+`ulimit -v 3000000`, host load 7.51 (see environment above). Raw log:
+`docs/evidence/bench_round7.txt`. Existing 10 workloads, their payloads and
+iteration counts are unchanged; 8 new workloads were appended.
+
+| Workload | nghttp3 -O3 ns | nghttp3 -O3 native ns | anhttp3 native ns | anhttp3 baseline ns | nghttp3_native / anhttp3 | ratio verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| qpack_decode_browser | 2432.2 / 2250.3 | 2467.1 / 2265.8 | 1058.9 / 942.8 | 1138.1 / 1035.9 | 2.33x | pass >=2x |
+| qpack_decode_100 | 28034.8 / 25726.8 | 27994.0 / 25980.0 | 11504.6 / 10361.7 | 13053.7 / 11757.1 | 2.43x | pass >=2x |
+| qpack_encode_browser | 1291.1 / 1179.2 | 1316.7 / 1171.6 | 485.7 / 435.2 | 485.2 / 427.7 | 2.71x | pass >=2x |
+| qpack_encode_100 | 17146.9 / 15641.2 | 17088.3 / 15355.0 | 5195.6 / 4776.3 | 5374.9 / 4787.7 | 3.29x | pass >=2x |
+| huffman_decode | 21785.1 / 20465.5 | 21902.3 / 20530.2 | 9153.1 / 8458.0 | 10055.8 / 9173.5 | 2.39x | pass >=2x |
+| qpack_blocked_stream | 950.3 / 873.3 | 969.7 / 870.2 | 374.8 / 333.0 | 389.0 / 357.8 | 2.59x | pass >=2x |
+| qpack_encoder_stream | 10790.8 / 9767.8 | 11063.7 / 9601.8 | 4057.8 / 3686.9 | 4184.7 / 3764.4 | 2.73x | pass >=2x |
+| frame_parse_stream | 13224.6 / 12211.8 | 12799.4 / 11545.8 | 3840.4 / 3562.8 | 3856.1 / 3405.7 | 3.33x | pass >=2x |
+| request_stream | 1120.9 / 1031.7 | 1144.4 / 1015.0 | 267.4 / 241.8 | 265.4 / 234.9 | 4.28x | pass >=2x |
+| data_stream | 12475.0 / 9559.2 | 12990.0 / 9113.0 | 5054.5 / 3516.5 | 4504.5 / 3626.0 | 2.57x | pass >=2x |
+| qpack_decode_never_index | 28407.2 / 26360.8 | 28574.7 / 26141.5 | 11743.8 / 10433.1 | 13280.7 / 12261.3 | 2.43x | pass >=2x |
+| qpack_encode_never_index | 17738.4 / 15766.3 | 17453.5 / 15497.8 | 5199.8 / 4701.6 | 5414.0 / 4923.4 | 3.36x | pass >=2x |
+| submit_request_writev | 3817.6 / 3512.6 | 3779.0 / 3530.1 | 4222.3 / 3823.3 | 4257.4 / 3863.7 | 0.90x | FAIL <2x |
+| submit_response_writev | 1287.7 / 1189.6 | 1310.1 / 1183.7 | 2080.8 / 1861.7 | 2064.9 / 1865.0 | 0.63x | FAIL <2x |
+| graceful_shutdown_drain | 1713.9 / 1565.5 | 1724.3 / 1545.8 | 595.4 / 528.2 | 604.1 / 548.3 | 2.90x | pass >=2x |
+| full_request_roundtrip | 13528.7 / 12486.0 | 13480.6 / 12242.9 | 12700.6 / 11307.1 | 13142.6 / 11550.3 | 1.06x | FAIL <2x |
+| push_promise_stream | - | - | 5884.8 / 5418.1 | 6042.4 / 5506.4 | N/A | nghttp3 has no push submit API |
+| datagram_send_recv | - | - | 72.2 / 66.9 | 72.1 / 64.0 | N/A | nghttp3 has no datagram frame API |
+
+- **Existing 10:** all remain >=2.33x median against nghttp3 native (weakest
+  `qpack_decode_browser` 2467.1/1058.9 = 2.33x; min ratio 2265.8/942.8 = 2.40x).
+- **New codec/control workloads meeting >=2x:** `qpack_decode_never_index`
+  2.43x, `qpack_encode_never_index` 3.36x, `graceful_shutdown_drain` 2.90x.
+- **New workloads below 2x (reported, not hidden):**
+  - `submit_request_writev` 0.90x (4222.3 vs 3779.0 ns per sequential request):
+    reusing one connection exposes the linear scan in `obs_find` (outbound
+    record lookup by stream id) and `stream_find` as the stream/record tables
+    grow over 200 sequential streams; nghttp3 uses hash-indexed stream maps.
+    Request validation/header encoding is otherwise competitive (the
+    per-connection variant measured ~1.0x).
+  - `submit_response_writev` 0.63x (2080.8 vs 1310.1 ns): same linear
+    stream/record lookup plus per-stream receive record lookup for 200
+    responses on one server connection.
+  - `full_request_roundtrip` 1.06x (12700.6 vs 13480.6 ns per pair): each pair
+    creates two connections and binds control/QPACK streams; anhttp3 conn
+    creation + QPACK encoder/decoder setup roughly offsets its faster frame
+    handling, so the ratio is near parity rather than >=2x.
+  - `push_promise_stream` and `datagram_send_recv` are anhttp3-only because
+    nghttp3 1.21.0-DEV (bundled 1.20.90 headers/library) has no public push
+    submit or HTTP DATAGRAM frame API; no ratio is claimed.
+- **Peak RSS (median over runs):** nghttp3 -O3 17.7 MiB, nghttp3 native
+  17.8 MiB, **anhttp3 native 18.2 MiB, anhttp3 baseline 18.1 MiB**. This is
+  +0.4 MiB over the previous 17.7 MiB round and is above nghttp3 native by
+  0.4 MiB; the increase comes from the larger AnLang benchmark code/image and
+  the added push/datagram connection workloads, not from changed payloads or
+  the 16 MiB data_stream frame. RSS <= nghttp3 is therefore **not met** in
+  this round (recorded honestly).
+- **C ABI:** new `conn_submit_writev` row in the C ABI table below; raw log
+  `docs/evidence/bench_capi.txt`.
 
 ### Sixth round (final)
 
@@ -486,6 +557,13 @@ Key changes by area:
 
 ## Interpretation and remaining gaps
 
+- **Round 7 status:** the original 10 workloads still clear 2.00x (all >=2.33x
+  median, weakest min ratio 2.40x), and the new never-index and shutdown
+  workloads clear 2x, but the three connection-scaling workloads
+  (`submit_request_writev` 0.90x, `submit_response_writev` 0.63x,
+  `full_request_roundtrip` 1.06x) do **not** meet 2x, and peak RSS is 18.2 MiB
+  vs nghttp3 17.8 MiB. Root causes and raw logs are recorded above; no
+  workload/iteration/payload of the original 10 was changed to hide gaps.
 - **Round 6 status:** every standard benchmark now clears the 2.00x hard target
   and the 2.20x preferred margin in both median and min ratios (3 x 15,
   `taskset -c 0`, host load ~7.2-7.4): weakest medians are
@@ -568,17 +646,27 @@ names/values through accessors. 9 pinned rounds (`taskset -c 0`), one shared
 host run (median/min ns per op) and Callgrind Ir per op inside each workload
 helper:
 
+Round 7 (shared host load ~7.5; values from `docs/evidence/bench_capi.txt`;
+Ir/op is load-independent):
+
 | workload | median ns/op | min ns/op | Ir/op |
 | --- | ---: | ---: | ---: |
-| qpack_decode_browser | 1314.8 | 1306.9 | 11305 |
-| qpack_decode_100 | 13401.5 | 13075.5 | 111661 |
-| qpack_decode_100_copy | 15775.3 | 15231.2 | 138168 |
-| qpack_encode_100 | 10458.2 | 10253.2 | 77815 |
-| qpack_encoder_stream | 5185.7 | 5073.8 | 56093 |
-| huffman_decode | 10589.9 | 10403.5 | 51971 |
-| frame_parse_headers | 39.8 | 38.8 | 473 |
-| frame_parse_data | 38.5 | 37.8 | 454 |
-| conn_frame_stream | 4411.5 | 4307.3 | 49728 |
+| qpack_decode_browser | 1600.0 | 1091.9 | 10459 |
+| qpack_decode_100 | 14108.5 | 10530.5 | 93822 |
+| qpack_decode_100_copy | 17408.7 | 12585.1 | 120329 |
+| qpack_encode_100 | 14445.0 | 9162.3 | 80127 |
+| qpack_encoder_stream | 6918.2 | 4019.1 | 51543 |
+| huffman_decode | 9695.0 | 8905.3 | 46517 |
+| frame_parse_headers | 59.2 | 33.3 | 473 |
+| frame_parse_data | 57.1 | 33.0 | 454 |
+| conn_frame_stream | 6524.6 | 3888.3 | 53160 |
+| conn_submit_writev | 8216.2 | 4789.1 | 65784 |
+
+Compared with the direct AnLang path (round 7 native `submit_request_writev`
+4222 ns/request including one conn for 200 requests), `conn_submit_writev`
+creates a fresh connection per call and goes through C copies/handles
+(8216 ns/op median, 65784 Ir/op). The C ABI still has no borrowed event-data
+pointer API; only `writev_stream` returns a borrowed data pointer.
 
 These are C ABI microbenchmarks, not HttpArena end-to-end results; no
 libuvcpp/HttpArena benchmark was run. See `docs/C_API.md` for details.

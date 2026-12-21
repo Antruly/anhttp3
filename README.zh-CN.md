@@ -27,10 +27,13 @@
 anhttp3 用一个小型、无第三方依赖的 AnLang 代码库实现 HTTP/3 与 QPACK 线协议层：
 
 - **HTTP/3 帧与流（RFC 9114）**：QUIC 变长整数；DATA、HEADERS、CANCEL_PUSH、
-  SETTINGS、PUSH_PROMISE、GOAWAY、MAX_PUSH_ID 及未知帧处理；单向流类型
+  SETTINGS、PUSH_PROMISE、GOAWAY、MAX_PUSH_ID 及未知/GREASE 帧处理；单向流类型
   （control、push、QPACK encoder、QPACK decoder、忽略）；请求/响应消息状态机；
   1xx/204/304/HEAD/CONNECT 与 content-length 规则；SETTINGS、GOAWAY、push 控制帧
-  校验及 HTTP/3 错误码分类。
+  校验及 HTTP/3 错误码分类。已实现出站 submit request/response/info/trailers/data、
+  writev 借用、write/ack offset、流生命周期、graceful shutdown/drain、push
+  promise/stream/cancel、ORIGIN/PRIORITY_UPDATE、H3_DATAGRAM（RFC 9297）及按
+  SETTINGS 门控的 extended CONNECT。
 - **完整 QPACK（RFC 9204）**：99 项静态表；FIFO 动态表（容量、淘汰、pin、
   Duplicate）；全部字段行表示；Required Insert Count / Delta Base 运算；阻塞流状态
   机与恢复/取消；编码器流/解码器流指令、section acknowledgement 与 insert count
@@ -45,7 +48,8 @@ anhttp3 用一个小型、无第三方依赖的 AnLang 代码库实现 HTTP/3 �
   变体。少量白名单差异见 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) 与
   `tests/compliance.py`。
 - **基准对比 nghttp3**：4 列交替基准（nghttp3 `-O3` 与 `-O3 -march=native`、
-  anhttp3 `--cpu native` 与 `--cpu baseline`），10 个负载，详见
+  anhttp3 `--cpu native` 与 `--cpu baseline`），原 10 个负载加新增
+  outbound/shutdown/never-index/push/datagram 负载，达标与未达均如实记录，详见
   [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
 
 ## 快速开始
@@ -106,7 +110,7 @@ printf 'huff_dec f1e3c2e5f23a6ba0ab90f4ff\n' | build/anhttp3
 | `conn.anl` | 连接状态机、事件队列、发送构造 |
 | `api.anl` | 薄封装（`h3_conn_open`、成对句柄辅助） |
 | `main.anl` | 行命令测试/判定 CLI |
-| `capi.anl` | C ABI 共享库入口（107 个 `anhttp3_*` 导出符号） |
+| `capi.anl` | C ABI 共享库入口（158 个 `anhttp3_*` 导出符号） |
 
 ### HTTP/3 连接
 
@@ -196,15 +200,18 @@ name-reference API 与可选自动插入（`qpack_enc_set_auto_insert`）。调�
 
 `make lib` 从 `src/capi.anl` 构建 `build/libanhttp3.so`，公共头文件为
 [`include/anhttp3.h`](../include/anhttp3.h)（C11、`extern "C"` 保护、Linux ELF
-x86-64 LP64；`ldd` 只依赖 libc）。导出 107 个 `anhttp3_` 前缀符号，覆盖 varint、
+x86-64 LP64；`ldd` 只依赖 libc）。导出 158 个 `anhttp3_` 前缀符号，覆盖 varint、
 帧解析/构建、SETTINGS 校验、Huffman 编解码、QPACK 解码器/编码器句柄（静态/动态表、
-Huffman、阻塞流恢复/取消、编码器流/解码器流）以及 sans-IO HTTP/3 连接句柄（喂入流
-字节、读取事件、发送帧与控制/QPACK 流，并可通过连接内部 QPACK 编码器插入/编码出站
-头字段及处理对端 decoder stream 更新）。调用方缓冲 API 采用两段式 size query /
+Huffman、阻塞流恢复/取消、编码器流/解码器流、never-index 标志）以及 sans-IO HTTP/3
+连接句柄（喂入流字节、读取事件、发送帧与控制/QPACK 流、连接内部 QPACK 编码、
+submit request/response/info/trailers/data、writev 借用与 offset、流生命周期/user
+data、shutdown/drain、push、ORIGIN/PRIORITY_UPDATE 与 H3_DATAGRAM）。调用方缓冲 API 采用两段式 size query /
 `ANHTTP3_ERR_BUFFER_TOO_SMALL` + 所需长度 / 可选结尾 NUL；有状态的流与连接 emit
 在重试时不推进状态。句柄为单线程对象，AnLang 运行时全局分配无锁（需外部加锁或按线程
 隔离）。`make capi-test` 运行 ctypes 向量测试、与 AnLang CLI 的语料逐行对比（2121
-条 QPACK 解码、885 条连接、492 条编码器用例）和 43 项 C11 冒烟检查。句柄所有权、
+条 QPACK 解码、885 条连接、492 条编码器用例）和 52 项 C11 冒烟检查；新增
+生命週期/push/扩展帧/datagram 流程另由 `tests/lifecycle_test.anl` 与
+`tests/capi_smoke.py` 覆盖。句柄所有权、
 缓冲语义、事件/错误 API、线程说明与 C ABI 微基准见
 [`docs/C_API.md`](docs/C_API.md)。
 
@@ -212,8 +219,8 @@ Huffman、阻塞流恢复/取消、编码器流/解码器流）以及 sans-IO HT
 
 功能语义对齐 **nghttp3 1.21.0-DEV** 与 RFC 9114 / RFC 9204 严格规则。最新本地结果：
 
-- AnLang 测试：`qpack_test`、`frame_test`、`conn_test`、`ctest`、`qtest` 全部
-  通过；包含 RFC 9204 Appendix B.1–B.5 逐字节示例。
+- AnLang 测试：`qpack_test`、`frame_test`、`conn_test`、`ctest`、`qtest`、
+  `lifecycle_test` 全部通过；包含 RFC 9204 Appendix B.1–B.5 逐字节示例。
 - 对 nghttp3 oracle 差分：**3006 条**（2121 QPACK + 885 连接），**328 处差异**
   全部归入 `docs/COMPLIANCE.md` 记录的白名单（317 致命错误复用码、8 不完整
   SETTINGS 校验时机、3 push 控制帧 oracle 能力差异），**0 未分类**。
@@ -226,31 +233,42 @@ Huffman、阻塞流恢复/取消、编码器流/解码器流）以及 sans-IO HT
 
 ## 基准测试
 
-4 列交替基准（`ROUNDS=15`、`REPEATS=3`、`taskset -c 0`），中位 ns/操作（完整报告
-含 min）。倍数 = `nghttp3 -O3 -march=native / anhttp3 --cpu native`（>1 表示
-anhttp3 更快）。
+4 列交替基准（`ROUNDS=15`、`REPEATS=3`、`taskset -c 0`，以
+`ulimit -v 3000000` 运行），中位 ns/操作（完整报告含 min）。倍数 =
+`nghttp3 -O3 -march=native / anhttp3 --cpu native`（>1 表示 anhttp3 更快）。
+第 7 轮在共享主机 load average 7.51 下测得。
 
-| 负载 | nghttp3 native | anhttp3 native | 倍数 | 第一阶段 (≥1.20×) | 第二阶段 (≥1.30×) |
-| --- | ---: | ---: | ---: | --- | --- |
-| qpack_decode_browser | 2181.5 ns | 933.2 ns | 2.34× | 通过 | 通过 |
-| qpack_decode_100 | 24744.3 ns | 10121.5 ns | 2.44× | 通过 | 通过 |
-| qpack_encode_browser | 1133.7 ns | 415.3 ns | 2.73× | 通过 | 通过 |
-| qpack_encode_100 | 15498.1 ns | 4328.2 ns | 3.58× | 通过 | 通过 |
-| huffman_decode | 19438.7 ns | 8131.5 ns | 2.39× | 通过 | 通过 |
-| qpack_blocked_stream | 865.3 ns | 339.3 ns | 2.55× | 通过 | 通过 |
-| qpack_encoder_stream | 9698.7 ns | 3649.4 ns | 2.66× | 通过 | 通过 |
-| frame_parse_stream | 11865.4 ns | 3492.4 ns | 3.40× | 通过 | 通过 |
-| request_stream | 1026.8 ns | 215.9 ns | 4.76× | 通过 | 通过 |
-| data_stream | 11144.5 ns | 4483.2 ns | 2.49× | 通过 | 通过 |
+| 负载 | nghttp3 native | anhttp3 native | 倍数 | 判定 |
+| --- | ---: | ---: | ---: | --- |
+| qpack_decode_browser | 2467.1 ns | 1058.9 ns | 2.33× | 通过 ≥2× |
+| qpack_decode_100 | 27994.0 ns | 11504.6 ns | 2.43× | 通过 ≥2× |
+| qpack_encode_browser | 1316.7 ns | 485.7 ns | 2.71× | 通过 ≥2× |
+| qpack_encode_100 | 17088.3 ns | 5195.6 ns | 3.29× | 通过 ≥2× |
+| huffman_decode | 21902.3 ns | 9153.1 ns | 2.39× | 通过 ≥2× |
+| qpack_blocked_stream | 969.7 ns | 374.8 ns | 2.59× | 通过 ≥2× |
+| qpack_encoder_stream | 11063.7 ns | 4057.8 ns | 2.73× | 通过 ≥2× |
+| frame_parse_stream | 12799.4 ns | 3840.4 ns | 3.33× | 通过 ≥2× |
+| request_stream | 1144.4 ns | 267.4 ns | 4.28× | 通过 ≥2× |
+| data_stream | 12990.0 ns | 5054.5 ns | 2.57× | 通过 ≥2× |
+| qpack_decode_never_index | 28574.7 ns | 11743.8 ns | 2.43× | 通过 ≥2× |
+| qpack_encode_never_index | 17453.5 ns | 5199.8 ns | 3.36× | 通过 ≥2× |
+| submit_request_writev | 3779.0 ns | 4222.3 ns | 0.90× | 未达 <2×（如实记录） |
+| submit_response_writev | 1310.1 ns | 2080.8 ns | 0.63× | 未达 <2×（如实记录） |
+| graceful_shutdown_drain | 1724.3 ns | 595.4 ns | 2.90× | 通过 ≥2× |
+| full_request_roundtrip | 13480.6 ns | 12700.6 ns | 1.06× | 未达 <2×（如实记录） |
+| push_promise_stream | N/A | 5884.8 ns | N/A | nghttp3 无 push submit API |
+| datagram_send_recv | N/A | 72.2 ns | N/A | nghttp3 无 DATAGRAM 帧 API |
 
-第一阶段 10/10 通过；第二阶段 10/10 通过。第六轮全部负载在中位数与 min
-比值上均同时满足 ≥2.0× 硬目标与 ≥2.2× 余量目标（最弱中位数：
-`qpack_decode_browser` 2.34×、`huffman_decode` 2.39×、`qpack_decode_100`
-2.44×；最弱 min 比值 2.33×）。峰值 RSS：nghttp3 17.8 MiB、anhttp3 17.7 MiB
-（与第五轮持平；两侧均包含 16 MiB `data_stream` 帧）。`valk` 源码快照无法
-构建且完整克隆在当前环境超时，因此不声明 valk 数字。完整表格（含 nghttp3
-`-O3` 与 anhttp3 `--cpu baseline`、min 值、迭代次数、负载说明、callgrind Ir
-与瓶颈分析）见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
+原 10 项仍全部 ≥2.33×（最弱 min 比值 2.40×）。三项连接扩展负载未达 2×：根因是
+`conn.anl` 流/出站记录线性查找，以及每对连接的控制/QPACK 初始化开销；
+`push_promise_stream`/`datagram_send_recv` 无 nghttp3 对应 API。峰值 RSS：
+nghttp3 17.8 MiB、anhttp3 18.2 MiB（baseline 18.1 MiB），本轮 RSS ≤ nghttp3
+**未满足**（+0.4 MiB）。`valk` 源码快照无法构建，不声明 valk 数字。完整表格
+（含 nghttp3 `-O3`、anhttp3 `--cpu baseline`、min、迭代次数、负载说明、callgrind Ir
+与瓶颈分析）见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)，原始日志位于
+`docs/evidence/`。外部 h3spec 本轮未运行（本机无可用可执行文件，见
+`docs/evidence/h3spec_note.txt`）；进程内 QUIC/TLS 内存 pump h3-e2e 使用本库
+13/13 通过（`docs/evidence/h3_e2e_new.txt`）。
 
 ## 当前状态
 
@@ -264,6 +282,7 @@ anhttp3 处于 pre-1.0 积极开发阶段，面向上述 AnLang 工具链的 Lin
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) —— 环境、负载、测量协议、完整结果、
   RSS 与瓶颈说明。
 - [`docs/C_API.md`](docs/C_API.md) —— C ABI 共享库：导出符号、句柄、所有权/保留
+- [`docs/EVIDENCE.md`](docs/EVIDENCE.md) —— 原始测试/基准证据、h3-e2e 运行与 h3spec 限制。
   缓冲、缓冲与事件语义、线程、测试与微基准。
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、
   [`AGENTS.md`](AGENTS.md)、[`SECURITY.md`](SECURITY.md)、

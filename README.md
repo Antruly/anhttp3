@@ -30,10 +30,14 @@ AnLang codebase:
 
 - **HTTP/3 frames and streams (RFC 9114).** QUIC variable-length integers;
   DATA, HEADERS, CANCEL_PUSH, SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID frames
-  and unknown frame handling; unidirectional stream types (control, push, QPACK
+  and unknown/GREASE handling; unidirectional stream types (control, push, QPACK
   encoder, QPACK decoder, ignore); request/response message state machine;
   1xx/204/304/HEAD/CONNECT and content-length rules; SETTINGS, GOAWAY and
-  push-control validation with HTTP/3 error-code classification.
+  push-control validation with HTTP/3 error-code classification. Outbound
+  submit request/response/info/trailers/data, writev borrowing, write/ack
+  offsets, stream lifecycle, graceful shutdown/drain, push promise/stream/cancel,
+  ORIGIN/PRIORITY_UPDATE control frames, H3_DATAGRAM frames (RFC 9297) and
+  SETTINGS-gated extended CONNECT are implemented.
 - **Complete QPACK (RFC 9204).** 99-entry static table; FIFO dynamic table with
   capacity/eviction/pinning and Duplicate; all field-line representations;
   Required Insert Count / Delta Base arithmetic; blocked-stream state machine
@@ -52,7 +56,9 @@ AnLang codebase:
   [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) and `tests/compliance.py`.
 - **Benchmarked against nghttp3.** Four alternating benchmark columns (nghttp3
   `-O3` and `-O3 -march=native`, anhttp3 `--cpu native` and `--cpu baseline`)
-  over 10 workloads; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+  over the original 10 workloads plus new outbound/shutdown/never-index/push/
+  datagram workloads; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for both
+  passing and unmet ratios.
 
 ## Quick start
 
@@ -116,7 +122,7 @@ Sources live in [`src/`](src):
 | `conn.anl` | Connection state machine, event queue, emitters |
 | `api.anl` | Small convenience facade (`h3_conn_open`, pair helpers) |
 | `main.anl` | Line-oriented test/verdict CLI |
-| `capi.anl` | C ABI shared-library entry points (107 `anhttp3_*` exports) |
+| `capi.anl` | C ABI shared-library entry points (158 `anhttp3_*` exports) |
 
 ### HTTP/3 connection
 
@@ -215,20 +221,23 @@ dynamic table is empty, the encoder replays repeated fields from a bounded
 
 `make lib` builds `build/libanhttp3.so` from `src/capi.anl` with the public
 header [`include/anhttp3.h`](../include/anhttp3.h) (C11, `extern "C"` guards,
-Linux ELF x86-64 LP64; `ldd` depends only on libc). It exposes 107 symbols
+Linux ELF x86-64 LP64; `ldd` depends only on libc). It exposes 158 symbols
 with the `anhttp3_` prefix covering varints, frame parse/build, SETTINGS
 validation, Huffman encode/decode, QPACK decoder/encoder handles (static/dynamic
-tables, Huffman, blocked streams/resume/cancel, encoder/decoder streams), and a
-sans-IO HTTP/3 connection handle (feed stream bytes, drain events, emit/send
-frames and control/QPACK streams, and insert/encode outbound headers with the
-connection's internal QPACK encoder plus its decoder-stream updates).
+tables, Huffman, blocked streams/resume/cancel, encoder/decoder streams,
+never-index flags), and a sans-IO HTTP/3 connection handle (feed stream bytes,
+drain events, emit/send frames and control/QPACK streams, insert/encode outbound
+headers, submit request/response/info/trailers/data, writev borrowing and
+offsets, stream lifecycle/user data, shutdown/drain, push, ORIGIN/PRIORITY_UPDATE
+and H3_DATAGRAM).
 Caller-buffer APIs use size query / `ANHTTP3_ERR_BUFFER_TOO_SMALL` + required
 length / optional trailing NUL; stateful stream and connection emitters do not
 advance state on retry. Handles are single-threaded; the AnLang runtime uses
 process-global allocation without a lock (synchronize externally or isolate per
 thread). `make capi-test` runs ctypes vectors plus corpus parity against the
 AnLang CLIs (2121 QPACK decoder, 885 connection, 492 encoder cases) and a
-43-check C11 smoke test.
+52-check C11 smoke test; new lifecycle/push/extension/datagram flows are also
+covered by `tests/lifecycle_test.anl` and `tests/capi_smoke.py`.
 See [`docs/C_API.md`](docs/C_API.md) for ownership, buffer semantics, event and
 error APIs, threading, and the C ABI microbenchmark.
 
@@ -237,8 +246,9 @@ error APIs, threading, and the C ABI microbenchmark.
 Functional semantics are aligned with **nghttp3 1.21.0-DEV** and RFC 9114 /
 RFC 9204 strict rules. Latest local results:
 
-- AnLang tests: `qpack_test`, `frame_test`, `conn_test`, `ctest`, `qtest` — all
-  pass; RFC 9204 Appendix B.1–B.5 byte-exact examples included.
+- AnLang tests: `qpack_test`, `frame_test`, `conn_test`, `ctest`, `qtest`,
+  `lifecycle_test` — all pass; RFC 9204 Appendix B.1–B.5 byte-exact examples
+  included.
 - Differential vs nghttp3 oracle: **3006 cases** (2121 QPACK + 885 connection),
   **328 differences** all in documented whitelist categories (317 fatal-error
   code reuse, 8 incomplete-SETTINGS validation timing, 3 push-control oracle
@@ -255,34 +265,46 @@ citations and coverage details.
 
 ## Benchmarks
 
-Four-column alternating benchmark (`ROUNDS=15`, `REPEATS=3`, `taskset -c 0`),
-median ns per operation (min in parentheses in the full report). Ratio is
-`nghttp3 -O3 -march=native / anhttp3 --cpu native`; >1 means anhttp3 is faster.
+Four-column alternating benchmark (`ROUNDS=15`, `REPEATS=3`, `taskset -c 0`,
+run with `ulimit -v 3000000`), median ns per operation (min in parentheses in
+the full report). Ratio is `nghttp3 -O3 -march=native / anhttp3 --cpu native`;
+>1 means anhttp3 is faster. Round 7 was measured on a shared host with load
+average 7.51.
 
-| Workload | nghttp3 native | anhttp3 native | Ratio | Stage 1 (≥1.20×) | Stage 2 (≥1.30×) |
-| --- | ---: | ---: | ---: | --- | --- |
-| qpack_decode_browser | 2181.5 ns | 933.2 ns | 2.34× | pass | pass |
-| qpack_decode_100 | 24744.3 ns | 10121.5 ns | 2.44× | pass | pass |
-| qpack_encode_browser | 1133.7 ns | 415.3 ns | 2.73× | pass | pass |
-| qpack_encode_100 | 15498.1 ns | 4328.2 ns | 3.58× | pass | pass |
-| huffman_decode | 19438.7 ns | 8131.5 ns | 2.39× | pass | pass |
-| qpack_blocked_stream | 865.3 ns | 339.3 ns | 2.55× | pass | pass |
-| qpack_encoder_stream | 9698.7 ns | 3649.4 ns | 2.66× | pass | pass |
-| frame_parse_stream | 11865.4 ns | 3492.4 ns | 3.40× | pass | pass |
-| request_stream | 1026.8 ns | 215.9 ns | 4.76× | pass | pass |
-| data_stream | 11144.5 ns | 4483.2 ns | 2.49× | pass | pass |
+| Workload | nghttp3 native | anhttp3 native | Ratio | Verdict |
+| --- | ---: | ---: | ---: | --- |
+| qpack_decode_browser | 2467.1 ns | 1058.9 ns | 2.33× | pass ≥2× |
+| qpack_decode_100 | 27994.0 ns | 11504.6 ns | 2.43× | pass ≥2× |
+| qpack_encode_browser | 1316.7 ns | 485.7 ns | 2.71× | pass ≥2× |
+| qpack_encode_100 | 17088.3 ns | 5195.6 ns | 3.29× | pass ≥2× |
+| huffman_decode | 21902.3 ns | 9153.1 ns | 2.39× | pass ≥2× |
+| qpack_blocked_stream | 969.7 ns | 374.8 ns | 2.59× | pass ≥2× |
+| qpack_encoder_stream | 11063.7 ns | 4057.8 ns | 2.73× | pass ≥2× |
+| frame_parse_stream | 12799.4 ns | 3840.4 ns | 3.33× | pass ≥2× |
+| request_stream | 1144.4 ns | 267.4 ns | 4.28× | pass ≥2× |
+| data_stream | 12990.0 ns | 5054.5 ns | 2.57× | pass ≥2× |
+| qpack_decode_never_index | 28574.7 ns | 11743.8 ns | 2.43× | pass ≥2× |
+| qpack_encode_never_index | 17453.5 ns | 5199.8 ns | 3.36× | pass ≥2× |
+| submit_request_writev | 3779.0 ns | 4222.3 ns | 0.90× | fail <2× (recorded) |
+| submit_response_writev | 1310.1 ns | 2080.8 ns | 0.63× | fail <2× (recorded) |
+| graceful_shutdown_drain | 1724.3 ns | 595.4 ns | 2.90× | pass ≥2× |
+| full_request_roundtrip | 13480.6 ns | 12700.6 ns | 1.06× | fail <2× (recorded) |
+| push_promise_stream | N/A | 5884.8 ns | N/A | nghttp3 has no push submit API |
+| datagram_send_recv | N/A | 72.2 ns | N/A | nghttp3 has no DATAGRAM frame API |
 
-Stage 1: 10/10 workloads pass; Stage 2: 10/10 pass. Sixth round: every workload
-clears both the 2.0× hard target and the 2.2× preferred margin in median and
-min ratios (weakest medians: `qpack_decode_browser` 2.34×, `huffman_decode`
-2.39×, `qpack_decode_100` 2.44×; weakest min ratio 2.33×). Peak RSS: nghttp3
-17.8 MiB, anhttp3 17.7 MiB (unchanged from round 5; the 16 MiB `data_stream`
-frame is present in both harnesses). `valk` could not be built from the
-source-only snapshot and full clones timed out in this environment, so no valk
-numbers are claimed. Full tables (including nghttp3 `-O3` and anhttp3
-`--cpu baseline`, min values, invocation counts, payload descriptions,
-callgrind Ir and remaining-gap analysis) are in
-[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+The original 10 workloads still clear ≥2.33× (weakest min ratio 2.40×).
+The three connection-scaling workloads are below 2× because of linear
+stream/outbound-record lookup in `conn.anl` and per-pair connection setup;
+`push_promise_stream`/`datagram_send_recv` have no nghttp3 counterpart. Peak
+RSS: nghttp3 17.8 MiB, anhttp3 18.2 MiB (18.1 baseline) — RSS ≤ nghttp3 is
+not met in this round (+0.4 MiB). `valk` could not be built from the
+source-only snapshot, so no valk numbers are claimed. Full tables (including
+nghttp3 `-O3` and anhttp3 `--cpu baseline`, min values, invocation counts,
+payload descriptions, callgrind Ir and remaining-gap analysis) are in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); raw logs are under
+`docs/evidence/`. External h3spec was not run (no runnable local binary; see
+`docs/evidence/h3spec_note.txt`); the in-process QUIC/TLS memory pump h3-e2e
+passes 13/13 with this library (`docs/evidence/h3_e2e_new.txt`).
 
 ## Status
 
@@ -297,6 +319,7 @@ runtime dependencies beyond the AnLang runtime/libc.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — environment, workloads,
   measurement protocol, full results, RSS and bottleneck notes.
 - [`docs/C_API.md`](docs/C_API.md) — C ABI shared library: exports, handles,
+- [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — raw test/benchmark evidence, h3-e2e run and h3spec limitation.
   ownership/retention, buffer and event semantics, threading, tests and
   microbenchmark.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md),

@@ -1,0 +1,13 @@
+capi_smoke: varint 10 values ok
+capi_smoke: frames/settings ok
+capi_smoke: huffman/error_name ok
+capi_smoke: qpack decoder vectors/errors ok
+capi_smoke: qpack encoder vectors/errors ok
+capi_smoke: conn basic/emit/events ok
+capi_smoke: conn blocked/resume ok
+capi_smoke: conn internal qpack encoder/decoder stream ok
+capi_smoke: conn lifecycle/push/extension/datagram ok
+capi_smoke: qpack corpus parity 2121/2121 cases match CLI
+capi_smoke: conn corpus parity 885/885 cases match CLI
+capi_smoke: encoder parity 492/492 encode+stream cases match CLI
+capi_smoke: ALL OK

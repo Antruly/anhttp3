@@ -1,0 +1,72 @@
+$ make check build lib
+/home/zwy/projects/http3-refs/toolchain/anlangc check tests/frame_test.anl
+check ok: anhttp3.frame_test
+/home/zwy/projects/http3-refs/toolchain/anlangc check tests/conn_test.anl
+check ok: anhttp3.conn_test
+/home/zwy/projects/http3-refs/toolchain/anlangc check tests/ctest.anl
+check ok: anhttp3.ctest
+/home/zwy/projects/http3-refs/toolchain/anlangc check tests/qtest.anl
+check ok: anhttp3.qtest
+/home/zwy/projects/http3-refs/toolchain/anlangc check tests/lifecycle_test.anl
+check ok: anhttp3.lifecycle_test
+/home/zwy/projects/http3-refs/toolchain/anlangc check tests/bench/bench_anhttp3.anl
+check ok: anhttp3.bench
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native src/main.anl -o build/anhttp3
+anlangc: up to date (build/anhttp3)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/cli_conn.anl -o build/anhttp3_conn
+anlangc: up to date (build/anhttp3_conn)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/qpack_test.anl -o build/qpack_test
+anlangc: up to date (build/qpack_test)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/frame_test.anl -o build/frame_test
+anlangc: up to date (build/frame_test)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/conn_test.anl -o build/conn_test
+anlangc: up to date (build/conn_test)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/ctest.anl -o build/ctest
+anlangc: up to date (build/ctest)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/qtest.anl -o build/qtest
+anlangc: up to date (build/qtest)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/lifecycle_test.anl -o build/lifecycle_test
+anlangc: up to date (build/lifecycle_test)
+/home/zwy/projects/http3-refs/toolchain/anlangc build --shared --cpu native src/capi.anl -o build/libanhttp3.so
+anlangc: up to date (build/libanhttp3.so)
+
+$ ulimit -v 2000000; timeout 60 ./build/qpack_test
+huffman...
+decode b1...
+decode b2..b5...
+encode b1..b5...
+ALL OK
+$ ulimit -v 2000000; timeout 60 ./build/frame_test
+frame_test: ALL OK
+$ ulimit -v 2000000; timeout 60 ./build/conn_test
+conn_test: ALL OK
+$ ulimit -v 2000000; timeout 60 ./build/ctest
+basic...
+errors...
+blocked...
+after hdr ev=0
+after fin ev=0
+ic=1 ev=3
+t0=1 hc=5 n4=x-a
+ds=0380
+client...
+CONN OK
+$ ulimit -v 2000000; timeout 60 ./build/qtest
+huffman...
+enc=f1e3c2e5f23a6ba0ab90f4ff
+ok=true
+data=www.example.com
+decode b1...
+st=1 err=0 hc=1
+decode b2..b5...
+encode b1..b5...
+b1 ok=true err=0 data=0000510b2f696e6465782e68746d6c
+b2 ok=true data=03811011
+es2=3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468
+es3=4a637573746f6d2d6b65790c637573746f6d2d76616c7565
+es4=02
+b4 ok=true data=050080c181
+es5=810d637573746f6d2d76616c756532
+ALL OK
+$ ulimit -v 2000000; timeout 60 ./build/lifecycle_test
+lifecycle_test: ALL OK

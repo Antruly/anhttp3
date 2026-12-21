@@ -1,0 +1,51 @@
+== qpack_test
+huffman...
+decode b1...
+decode b2..b5...
+encode b1..b5...
+ALL OK
+== frame_test
+frame_test: ALL OK
+== conn_test
+conn_test: ALL OK
+== ctest
+basic...
+errors...
+blocked...
+after hdr ev=0
+after fin ev=0
+ic=1 ev=3
+t0=1 hc=5 n4=x-a
+ds=0380
+client...
+CONN OK
+== qtest
+huffman...
+enc=f1e3c2e5f23a6ba0ab90f4ff
+ok=true
+data=www.example.com
+decode b1...
+st=1 err=0 hc=1
+decode b2..b5...
+encode b1..b5...
+b1 ok=true err=0 data=0000510b2f696e6465782e68746d6c
+b2 ok=true data=03811011
+es2=3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468
+es3=4a637573746f6d2d6b65790c637573746f6d2d76616c7565
+es4=02
+b4 ok=true data=050080c181
+es5=810d637573746f6d2d76616c756532
+ALL OK
+== lifecycle_test
+lifecycle_test: ALL OK
+== diff_test
+qpack: 2121 cases, 317 differences (317 classified, 0 unexpected)
+  whitelist[qpack_fatal_error_reuse]: 317 (rand_003, rand_004, rand_005, rand_006)
+conn: 885 cases, 11 differences (11 classified, 0 unexpected)
+  whitelist[incomplete_settings_validation_timing]: 8 (conn_fuzz_039, conn_fuzz_101, conn_fuzz_333, conn_fuzz_393)
+  whitelist[nghttp3_push_not_supported]: 3 (cancel_push_no_max, cancel_push_ok, conn_fuzz_506)
+diff_test: 3006 cases, 328 differences, 0 unexpected
+== encoder_diff_test
+encoder_diff_test: 123 cases, 1476 cross-decode checks, 0 failures
+== split_test
+split_test: 3771 split variants (2098 qpack, 1638 conn, 35 blocked), 0 failures
