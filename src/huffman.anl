@@ -35,6 +35,16 @@
     (let hi (cast wrap u64 (call huff_bswap32 (cast wrap u32 (shr x (const u64 32))))))
     (return (bor (shl lo (const u64 32)) hi)))
 
+  (fn huff_store64
+    (inline)
+    (params (base u64) (off u64) (v u64))
+    (ret unit)
+    (effects)
+    (let p (unsafe (ptr.from_u64 u64 base)))
+    (let q (unsafe (ptr.offset p (cast wrap i64 off))))
+    (unsafe (ptr.store q v))
+    (return (const unit)))
+
   (fn huffman_encoded_len
     (doc "Encoded length in bytes of the Huffman-coded string s[off..off+len].")
     (params (s string) (off u64) (len u64))
@@ -218,6 +228,7 @@
         (let zok2 (bytes.set_len hb zlen))
         (if (not zok2) (do (return (const bool false))) (do)))
       (do))
+    (let dst (bytes.data_addr hb))
     (let ipos (const u64 0))
     (let bitbuf (const u64 0))
     (let nbits (const u64 0))
@@ -267,6 +278,34 @@
           (do))
         (if running
           (do
+            ;; Decode two symbols per iteration while the window holds two
+            ;; complete 14-bit table lookups; fall back to the single loop on
+            ;; a trie entry so fallback refills stay on the general path.
+            (let pgo (const bool true))
+            (while (and pgo (ge nbits (const u64 28)))
+              (do
+                (let pka (cast wrap u64 (shr bitbuf (const u64 50))))
+                (let ena (cast wrap u64 (str.load_u32_le_unchecked tbl (shl pka (const u64 2)))))
+                (if (lt ena (const u64 268435456))
+                  (do (set pgo (const bool false)))
+                  (do
+                    (let kda (band (shr ena (const u64 16)) (const u64 3)))
+                    (call huff_store64 dst opos ena)
+                    (let kka (shr ena (const u64 28)))
+                    (set bitbuf (shl bitbuf kka))
+                    (set nbits (sub nbits kka))
+                    (set opos (add opos kda))
+                    (let pkb (cast wrap u64 (shr bitbuf (const u64 50))))
+                    (let enb (cast wrap u64 (str.load_u32_le_unchecked tbl (shl pkb (const u64 2)))))
+                    (if (lt enb (const u64 268435456))
+                      (do (set pgo (const bool false)))
+                      (do
+                        (let kdb (band (shr enb (const u64 16)) (const u64 3)))
+                        (call huff_store64 dst opos enb)
+                        (let kkb (shr enb (const u64 28)))
+                        (set bitbuf (shl bitbuf kkb))
+                        (set nbits (sub nbits kkb))
+                        (set opos (add opos kdb))))))))
             (while (ge nbits (const u64 14))
               (do
                 (let peek (cast wrap u64 (shr bitbuf (const u64 50))))
@@ -321,8 +360,7 @@
                   )
                   (do))
                 (let kind (band (shr e (const u64 16)) (const u64 3)))
-                (let st (bytes.store_u64_le_unchecked hb opos e))
-                (drop st)
+                (call huff_store64 dst opos e)
                 (let k (shr e (const u64 28)))
                 (set bitbuf (shl bitbuf k))
                 (set nbits (sub nbits k))
@@ -351,8 +389,7 @@
                   (do
                     (set bitbuf (shl bitbuf k2))
                     (set nbits (sub nbits k2))
-                    (let st2 (bytes.store_u64_le_unchecked hb opos e2))
-                    (drop st2)
+                    (call huff_store64 dst opos e2)
                     (set opos (add opos kind2)))
                   (do (set tok (const bool false)) (set tailing (const bool false))))))))))
     (if (not tok)
