@@ -73,9 +73,34 @@
     (if (eq ov (const i64 0))
       (do
         (set ov (vec.new_u32 (const u64 8)))
-        (call st_set_handle h (const u64 22) ov))
+        (call st_set_handle h (const u64 22) ov)
+        (if (ne (call st_get h (const u64 29)) (const u64 0))
+          (do
+            (let pcap (call st_get64 h (const u64 30)))
+            (call st_set64 h (const u64 30) (const u64 0))
+            (call st_set h (const u64 29) (const u64 0))
+            (let pok (call qv_put_int ov (const u64 32) pcap (const u64 5)))
+            (drop pok))
+          (do)))
       (do))
     (return ov))
+
+  (fn enc_queue_capacity
+    (params (h i64) (cap u64))
+    (ret bool)
+    (effects alloc)
+    (let ov (call st_get_handle h (const u64 22)))
+    (if (eq ov (const i64 0))
+      (do
+        (if (eq (call st_get h (const u64 29)) (const u64 0))
+          (do
+            (call st_set64 h (const u64 30) cap)
+            (call st_set h (const u64 29) (const u64 1))
+            (return (const bool true)))
+          (do)))
+      (do))
+    (let ovx (call enc_out_vec h))
+    (return (call qv_put_int ovx (const u64 32) cap (const u64 5))))
 
   (fn qpack_enc_new
     (doc "Create a QPACK encoder. max_capacity is the peer's QPACK_MAX_TABLE_CAPACITY; the initial dynamic table capacity is set to it and a capacity instruction is queued.")
@@ -100,10 +125,10 @@
     (call st_set h (const u64 28) (const u64 0))
     (call st_set_handle h (const u64 30) (const i64 0))
     (call st_set h (const u64 33) (const u64 0))
+    (call st_set h (const u64 29) (const u64 0))
     (if (gt max_capacity (const u64 0))
       (do
-        (let ov (call enc_out_vec h))
-        (let ok (call qv_put_int ov (const u64 32) max_capacity (const u64 5)))
+        (let ok (call enc_queue_capacity h max_capacity))
         (drop ok))
       (do))
     (return h))
@@ -190,13 +215,27 @@
     (if (eq pv (const i64 0)) (do (return (const u64 0))) (do))
     (return (shr (vec.len_u32 pv) (const u64 3))))
 
+  (fn qpack_enc_flush_pending
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (if (ne (call st_get h (const u64 29)) (const u64 0))
+      (do (let ov (call enc_out_vec h)) (drop ov))
+      (do))
+    (return (const unit)))
+
   (fn qpack_enc_encoder_stream
     (doc "Drain pending encoder stream bytes (capacity updates, inserts, duplicates).")
     (params (h i64))
     (ret string)
     (effects alloc)
     (let ov (call st_get_handle h (const u64 22)))
-    (if (eq ov (const i64 0)) (do (return "")) (do))
+    (if (eq ov (const i64 0))
+      (do
+        (if (eq (call st_get h (const u64 29)) (const u64 0))
+          (do (return ""))
+          (do (set ov (call enc_out_vec h)))))
+      (do))
     (return (call qv_take_string ov)))
 
   ;; ------------------------------------------------------------------
@@ -1189,7 +1228,6 @@
             (let eok (call dt_evict_one h krc))
             (if (not eok) (do (return (const u64 1))) (do))))))
     (if (eq oldcap cap) (do (return (const u64 0))) (do))
-    (let ov (call enc_out_vec h))
-    (let qok (call qv_put_int ov (const u64 32) cap (const u64 5)))
+    (let qok (call enc_queue_capacity h cap))
     (if qok (do (return (const u64 0))) (do (return (const u64 1)))))
 )

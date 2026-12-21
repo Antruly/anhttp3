@@ -22,7 +22,7 @@
     (params (si u64))
     (ret u64)
     (effects)
-    (return (add (const u64 96) (shl si (const u64 5)))))
+    (return (add (const u64 112) (shl si (const u64 5)))))
 
   (fn conn_stream_count
     (inline)
@@ -456,7 +456,7 @@
       (do (return (const unit)))
       (do))
     ;; No pending events: drop the trailing record slot and compact the event base.
-    (let newbase (add (const u64 96) (shl last (const u64 5))))
+    (let newbase (add (const u64 112) (shl last (const u64 5))))
     (let r (vec.set_len_u32 c newbase))
     (drop r)
     (call st_set c (const u64 59) newbase)

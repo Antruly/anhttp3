@@ -36,7 +36,7 @@
           qpack_enc_insert_name_ref_dynamic qpack_enc_duplicate
           qpack_enc_insert_count qpack_enc_known_received
           qpack_enc_set_capacity qpack_enc_set_max_capacity
-          qpack_enc_blocked_streams))
+          qpack_enc_blocked_streams qpack_enc_flush_pending))
   (import "conn.anl"
     (only h3_conn_new h3_conn_free h3_recv_stream_full h3_fin_stream
           h3_recv_encoder_stream h3_cancel_stream h3_set_request_method
@@ -1899,6 +1899,7 @@
     (let under (call wrap_under enc))
     (if (le under (const i64 0))
       (do (return (call rc_invalid))) (do))
+    (call qpack_enc_flush_pending under)
     (let ov (call st_get_handle under (const u64 22)))
     (let required (if (le ov (const i64 0))
                      (const u64 0)
@@ -3007,6 +3008,8 @@
     (if (le under (const i64 0))
       (do (return (call rc_invalid))) (do))
     (let qenc (call st_get_handle under (const u64 4)))
+    (if (gt qenc (const i64 0))
+      (do (call qpack_enc_flush_pending qenc)) (do))
     (let ov (if (le qenc (const i64 0))
                (const i64 0)
                (call st_get_handle qenc (const u64 22))))
