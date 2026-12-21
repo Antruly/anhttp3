@@ -1,5 +1,5 @@
-$ g++ ... h3_e2e.cpp against build/libanhttp3.so + h3-e2e/lib/libanquic.so
-$ cd /home/zwy/projects/h3-e2e && ulimit -v 2000000; timeout 300 /tmp/h3_e2e_new
+$ g++ -std=c++17 -O2 -I include h3_e2e.cpp against build/libanhttp3.so + h3-e2e/lib/libanquic.so
+$ (in h3-e2e) ulimit -v 2000000; timeout 300 /tmp/h3_e2e_cur
 anquic ABI=1 anhttp3 ABI=1
 [PASS] T01_quic_handshake_tls13_h3_settings | hs=ok confirmed=ok alpn(cli=h3/2,srv=h3/2) cid_lens(cli=8/8,srv=8/8) app_secret_lens(cli_tx=32,cli_rx=32,srv_tx=32,srv_rx=32) dgrams(c2s=12,s2c=13) bytes(c2s=2845,s2c=4577) h3_streams=cli ctrl(sid=2 000405015000070a) enc(sid=6 02) dec(sid=10 03); srv ctrl(sid=3 000405015000070a) enc(sid=7 02) dec(sid=11 03); peer_settings: cli(qcap=4096, blocked=10) srv(qcap=4096, blocked=10) settings_events(cli=1,srv=1)
 [PASS] T02_get_response_and_connection_reuse | streams=0,4 req_block=13B/0000d1d75086a0e41d139d09c1 rsp_block=8B/0000d9f554023138 body1=18B 'hello h3 over quic' body2=15B fin=1 dgrams_delta=18 status(200)

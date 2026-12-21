@@ -3,7 +3,7 @@
 ## Environment and compiler flags
 
 - Machine: Intel(R) Core(TM) Ultra 5 125H (Linux 6.14.0-37-generic, x86_64, 18 CPUs)
-- Round 7 host load: 7.51 / 7.92 / 8.69 (1/5/15 min) on the shared 18-CPU host; 31.6 GiB RAM total, ~8.6 GiB free; tests/bench run with `ulimit -v 3000000`. Raw host snapshot: `docs/evidence/bench_host_load.txt`.
+- Round 10 host load: 7.11 / 6.79 / 7.05 (1/5/15 min) on the shared 18-CPU host; 31.6 GiB RAM total, ~7.1 GiB free; tests/bench run with `ulimit -v 3000000`. Raw host snapshot: `docs/evidence/bench_host_load.txt`; raw round 10 JSON/CSV samples are in `results/bench_round10.{json,_samples.csv,_rss.csv}`. Round 7 (historical table below) ran at load 7.51 / 7.92 / 8.69.
 - clang: Ubuntu clang 18.1.3 (1ubuntu1); Python 3.14.9
 - AnLang toolchain snapshot: `/home/zwy/projects/http3-refs/toolchain/anlangc` with
   stdlib `/home/zwy/projects/http3-refs/toolchain/std` (`anlangc 0.1.0`). The
@@ -98,7 +98,13 @@ The AnLang harness uses the public caller-buffer and fast-path APIs:
 - the unlocked benchmark frame is built once before the timed region from the
   exact 16,777,221-byte frame size with `bytes.set_len` + `bytes.xor_pattern`
   (same payload bytes as the previous `str.repeat` + `append_str` builder, no
-  retained 64 KiB chunk string).
+  retained 64 KiB chunk string); round 10 keeps it in the bytes handle, feeds
+  `bytes.as_string` views, and calls `bytes.free` after the timed loop so the
+  buffer does not remain process-resident into later workloads;
+- `qpack_dec_decoder_stream_into(h, hb)` drains decoder-stream bytes into a
+  caller-reused bytes buffer (used by the blocked-stream workload); the
+  string-returning `qpack_dec_decoder_stream` remains for compatibility and
+  reuses its queue vector across calls.
 
 ## Measurement protocol
 
@@ -109,6 +115,63 @@ The AnLang harness uses the public caller-buffer and fast-path APIs:
 - The host is a shared development machine (load average varies; CPU frequency scaling and other benchmark jobs run concurrently); median/min are reported together and the min column shows the uncontended best case.
 
 ## Results (3 x 15 alternating rounds, taskset -c 0)
+
+### Round 10 (perf/full-http3-2x optimization)
+
+Run: `REPEATS=3 ROUNDS=15 ./tests/bench/run_bench.sh` under `ulimit -v 3000000`
+on the shared host at load 7.11 (see environment above). Raw log:
+`docs/evidence/bench_round10.txt`, JSON/CSV `results/bench_round10.*`.
+Payload sets, iteration counts and the four-column protocol are unchanged from
+round 7; the only harness-side changes are that `qpack_blocked_stream` drains
+the decoder stream into one reusable bytes buffer via
+`qpack_dec_decoder_stream_into` (no immortal output string per blocked stream)
+and `run_data_stream` keeps the 16 MiB DATA frame in a bytes handle and frees
+it after the timed loop instead of transferring it to a process-lifetime string.
+
+| Workload | nghttp3 -O3 ns | nghttp3 -O3 native ns | anhttp3 native ns | anhttp3 baseline ns | nghttp3_native / anhttp3 | >=2x verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| qpack_decode_browser | 2370.0 / 2170.1 | 2394.7 / 2190.9 | 993.2 / 909.8 | 1055.7 / 961.5 | 2.41x | pass |
+| qpack_decode_100 | 27105.1 / 24915.7 | 27350.6 / 25049.8 | 11343.7 / 10085.7 | 12873.1 / 11504.3 | 2.41x | pass |
+| qpack_encode_browser | 1245.7 / 1132.6 | 1280.6 / 1148.8 | 406.8 / 373.6 | 389.9 / 352.5 | 3.15x | pass |
+| qpack_encode_100 | 16944.4 / 14944.2 | 16895.1 / 15373.6 | 3320.7 / 2969.2 | 3422.5 / 3079.4 | 5.09x | pass |
+| huffman_decode | 21698.8 / 19784.5 | 21767.3 / 19673.7 | 9076.1 / 8299.4 | 9792.8 / 9035.3 | 2.40x | pass |
+| qpack_blocked_stream | 907.8 / 838.2 | 940.4 / 851.5 | 319.3 / 282.1 | 320.0 / 283.8 | 2.95x | pass |
+| qpack_encoder_stream | 10807.7 / 9489.1 | 10793.3 / 9624.2 | 4002.5 / 3562.8 | 4109.3 / 3677.0 | 2.70x | pass |
+| frame_parse_stream | 12883.5 / 11806.9 | 12683.3 / 11419.1 | 3612.7 / 3279.1 | 3686.1 / 3316.5 | 3.51x | pass |
+| request_stream | 1109.2 / 990.6 | 1142.2 / 1041.7 | 203.0 / 185.7 | 210.5 / 184.6 | 5.63x | pass |
+| data_stream | 11120.8 / 9852.0 | 11372.0 / 9959.5 | 4930.5 / 3828.5 | 4968.0 / 3401.2 | 2.31x | pass |
+| qpack_decode_never_index | 28145.6 / 25396.5 | 28382.7 / 25685.6 | 11168.0 / 10126.9 | 12680.1 / 11577.2 | 2.54x | pass |
+| qpack_encode_never_index | 17038.4 / 15644.9 | 16881.7 / 15224.6 | 3424.8 / 3065.0 | 3423.9 / 3106.2 | 4.93x | pass |
+| submit_request_writev | 3650.6 / 3273.7 | 3651.3 / 3407.3 | 1197.0 / 1099.0 | 1189.5 / 1070.0 | 3.05x | pass |
+| submit_response_writev | 1245.0 / 1147.3 | 1284.3 / 1167.2 | 490.0 / 443.9 | 490.9 / 453.7 | 2.62x | pass |
+| graceful_shutdown_drain | 1663.7 / 1504.7 | 1672.8 / 1526.2 | 310.9 / 277.1 | 327.7 / 289.4 | 5.38x | pass |
+| full_request_roundtrip | 13185.3 / 11903.3 | 13181.6 / 12194.5 | 5359.7 / 4811.2 | 5618.3 / 5208.0 | 2.46x | pass |
+| push_promise_stream | - | - | 2518.2 / 2299.9 | 2665.7 / 2502.3 | N/A | nghttp3 has no push submit API |
+| datagram_send_recv | - | - | 17.1 / 15.7 | 17.0 / 15.7 | N/A | nghttp3 has no datagram frame API |
+
+- **All 16 referenced workloads clear 2x** on the median (and the minimum ratio
+  is >=2x for every one of them). The three previously failing connection
+  workloads improved from 0.90x / 0.63x / 1.06x to 3.05x / 2.62x / 2.46x:
+  stream and outbound-record lookups are now hash-indexed with a writable
+  worklist, and connection/QPACK setup reuses buffers and lazily allocates
+  unused vectors.
+- **Original 10:** medians 2.31x-5.63x (`data_stream` 2.31x, `huffman_decode`
+  2.40x, `qpack_decode_browser` and `qpack_decode_100` 2.41x). The previous
+  >=2.33x median bar is met by 9 of 10 in this run; `data_stream` measured
+  2.31x median (min ratio 2.60x) here and 2.43x in the immediately preceding
+  identical-workload run (load 7.87), so the difference is shared-host timing
+  variance on a ~5 us run, not a workload change; it is recorded as measured.
+- **New codec/control workloads:** never-index 2.54x / 4.93x, shutdown 5.38x;
+  `push_promise_stream` (2518.2 ns) and `datagram_send_recv` (17.1 ns) are
+  anhttp3-only because nghttp3 1.21.0-DEV has no public push-submit or HTTP
+  DATAGRAM API.
+- **Peak RSS (median over runs):** nghttp3 -O3 17.8 MiB (18188 KiB), nghttp3
+  native 17.8 MiB (18180 KiB), **anhttp3 native 17.8 MiB (18180 KiB),
+  anhttp3 baseline 17.7 MiB (18164 KiB)**. RSS <= nghttp3 native is met at the
+  median (equal at 18180 KiB; baseline lower); see the RSS breakdown below.
+- **data_stream dispatch rate (bytes/ns = GB/s, median):** nghttp3 -O3
+  1508.641, nghttp3 native 1475.309, anhttp3 native 3402.741, anhttp3 baseline
+  3377.056.
 
 ### Round 7 (full-feature extension)
 
@@ -312,6 +375,27 @@ so the median/min pair is reported for both sides.
 | request_stream | 2.11x | 3.29x | +56% |
 | data_stream | 1.53x | 2.02x | +32% |
 | Peak RSS (MiB) | 19.1 (ng 17.8) | 17.7 (ng 17.8) | -1.4 MiB |
+
+## RSS breakdown (round 10)
+
+Round 10 peak RSS (median of 45 runs each) is nghttp3 native 18,180 KiB
+(17.8 MiB), nghttp3 -O3 18,188 KiB (17.8 MiB), anhttp3 native 18,180 KiB
+(17.8 MiB), anhttp3 baseline 18,164 KiB (17.7 MiB): RSS <= nghttp3 native is
+met (equal median, 16 KiB lower in the same binary's baseline build). The
+earlier round 7 gap (+0.4 MiB) came from the 16 MiB DATA frame being
+transferred with `bytes.take_string` into an AnLang string (AnLang strings live
+until process exit), so the frame stayed resident while the later
+never-index/submit/roundtrip workloads allocated more heap. The round 10
+harness keeps the frame in a bytes handle and calls `bytes.free` after the
+timed loop, and the blocked workload drains the decoder stream through
+`qpack_dec_decoder_stream_into` with a reusable buffer. Massif on the round 10
+binary shows peak live heap at the `data_stream` stage of 16,824,263 B vs
+16,820,364 B for nghttp3 native (both are the 16 MiB frame plus ~47 KiB vs
+~43 KiB of small allocations); maximum live heap before the frame is ~156 KiB
+for anhttp3 vs ~757 KiB for nghttp3. Pending blocked-section records now keep
+only their owned bytes handle and length (no `str.pin` node) and the QPACK
+decoder-stream queue vector is reused until `qpack_dec_free` instead of
+malloc/free per decode.
 
 ## RSS breakdown (round 6)
 
@@ -557,13 +641,18 @@ Key changes by area:
 
 ## Interpretation and remaining gaps
 
-- **Round 7 status:** the original 10 workloads still clear 2.00x (all >=2.33x
-  median, weakest min ratio 2.40x), and the new never-index and shutdown
-  workloads clear 2x, but the three connection-scaling workloads
-  (`submit_request_writev` 0.90x, `submit_response_writev` 0.63x,
-  `full_request_roundtrip` 1.06x) do **not** meet 2x, and peak RSS is 18.2 MiB
-  vs nghttp3 17.8 MiB. Root causes and raw logs are recorded above; no
-  workload/iteration/payload of the original 10 was changed to hide gaps.
+- **Round 10 status:** every referenced workload clears 2x median (and min):
+  the previously failing `submit_request_writev` 3.05x,
+  `submit_response_writev` 2.62x and `full_request_roundtrip` 2.46x now pass
+  after hash-indexed stream/outbound lookups, a writable worklist, and
+  lazy/reused QPACK and connection buffers. Original 10 medians are 2.31x-5.63x
+  (`data_stream` 2.31x, min 2.60x; 9 of 10 meet the earlier 2.33x median bar,
+  and the identical `data_stream` workload measured 2.43x in the preceding run
+  under load 7.87 - shared-host variance on ~5 us/run). Peak RSS is 17.8 MiB
+  vs nghttp3 native 17.8 MiB (18180 vs 18180 KiB median; baseline 18164 KiB),
+  so RSS <= nghttp3 is met at the median. Raw logs and JSON/CSV samples are in
+  `docs/evidence/` and `results/`; no original payload, iteration count or
+  measured workload shape was changed to hide a gap.
 - **Round 6 status:** every standard benchmark now clears the 2.00x hard target
   and the 2.20x preferred margin in both median and min ratios (3 x 15,
   `taskset -c 0`, host load ~7.2-7.4): weakest medians are
@@ -572,14 +661,14 @@ Key changes by area:
   17.8 MiB. The benchmark payloads, iteration counts, measured workloads and
   four-column protocol are unchanged; no compiler/stdlib/reference sources were
   modified.
-- **RSS:** anhttp3 now matches/beats nghttp3 in median peak RSS (17.7 vs
-  17.8 MiB in the 3x15 run; direct time samples 18,132 vs 18,212 KiB) with the
-  same 16 MiB frame. The remaining live-heap overhead at the peak is ~57 KiB;
-  the transient pre-`data_stream` peak is ~162 KiB for the 512 decoder pool.
-  Further reductions would require avoiding one of the two 16 MiB frame copies
-  in the measurement harness (not allowed: the workload shape differs between
-  library APIs) or freeing decoder state earlier in the blocked-stream API,
-  which would change `qpack_dec_free` ownership semantics.
+- **RSS:** round 10 matches nghttp3 native in median peak RSS (17.8 vs 17.8
+  MiB; 18180 vs 18180 KiB median, baseline 18164 KiB) with the same 16 MiB
+  frame. Peak live heap at the `data_stream` stage is 16,824,263 B vs
+  16,820,364 B for nghttp3; the remaining anhttp3-specific live allocations are
+  ~13 KiB of dynamic-table pin nodes plus small decoder/encoder state. The
+  benchmark frame is freed after the timed loop instead of becoming a
+  process-lifetime string, which removed the post-`data_stream` retention that
+  caused the round 7 +0.4 MiB gap.
 - **qpack_decode_100:** repacking the 14-bit table for single-shift `k`
   extraction, 8-byte refills, overlapping direct stores, and the all-ones tail
   validation fast path cut Ir by 24.3% and raised the ratio to 2.21x. Remaining
@@ -595,16 +684,19 @@ Key changes by area:
   per-entry eviction/store bookkeeping. A combined evict+insert helper and
   reusing a persistent output buffer without zero-fill would need a
   non-zeroing length-set primitive (`bytes.set_len` always zeroes growth).
-- **data_stream:** unchanged at 2.02x (about 74 Ir per 64 KiB chunk); the
-  remaining per-chunk chain is the scratch event's `str.pin`/`str.unpin`
-  freelist traffic plus stream-state checks. A direct string-from-(ptr,len)
-  primitive or an event scratch slot that can be refreshed without unpin/pin
-  would remove roughly a quarter of the per-chunk instructions; caching state
-  bases via raw pointers did not help (extra pointer arithmetic outweighed the
-  saved handle loads) and was reverted.
-- **huffman_decode / qpack_decode_browser:** 2.19x each; both remain bounded by
-  the per-peek dependency chain (table load -> bit count -> bit-window shift)
-  and, for browser decode, the per-field span/accounting path.
+- **data_stream:** 2.31x median / 2.60x min in round 10 (2.43x median in the
+  preceding run) for ~5 us per 16 MiB run (about 74 Ir per 64 KiB chunk). The
+  remaining per-chunk chain is the inline DATA event's `str.pin`/`str.unpin`
+  freelist traffic plus stream-state checks; a direct string-from-(ptr,len)
+  primitive or an event scratch slot refreshed without unpin/pin would remove
+  roughly a quarter of those instructions.
+- **huffman_decode / qpack_decode_browser:** round 10 ratios are 2.40x and
+  2.41x; both remain bounded by the per-peek dependency chain (table load ->
+  bit count -> bit-window shift) and, for browser decode, the per-field
+  span/accounting path. Round 10 removed duplicate dynamic-table name/value
+  lookups, added single-byte prefixed-integer fast paths for indexed/name-ref/
+  base instructions, and reused the decoder-stream queue vector (4k decode
+  loops no longer allocate/free an 8-word vector per block).
 - **frame_parse_stream:** the same-buffer complete-frame fast path applies to
   valid DATA, unknown and (round 6) one-byte HEADERS frames carried in one
   byte-varint header pair; split frames, PUSH_PROMISE and control frames still
@@ -646,26 +738,26 @@ names/values through accessors. 9 pinned rounds (`taskset -c 0`), one shared
 host run (median/min ns per op) and Callgrind Ir per op inside each workload
 helper:
 
-Round 7 (shared host load ~7.5; values from `docs/evidence/bench_capi.txt`;
+Round 10 (shared host load ~7.1; values from `docs/evidence/bench_capi.txt`;
 Ir/op is load-independent):
 
 | workload | median ns/op | min ns/op | Ir/op |
 | --- | ---: | ---: | ---: |
-| qpack_decode_browser | 1600.0 | 1091.9 | 10459 |
-| qpack_decode_100 | 14108.5 | 10530.5 | 93822 |
-| qpack_decode_100_copy | 17408.7 | 12585.1 | 120329 |
-| qpack_encode_100 | 14445.0 | 9162.3 | 80127 |
-| qpack_encoder_stream | 6918.2 | 4019.1 | 51543 |
-| huffman_decode | 9695.0 | 8905.3 | 46517 |
-| frame_parse_headers | 59.2 | 33.3 | 473 |
-| frame_parse_data | 57.1 | 33.0 | 454 |
-| conn_frame_stream | 6524.6 | 3888.3 | 53160 |
-| conn_submit_writev | 8216.2 | 4789.1 | 65784 |
+| qpack_decode_browser | 1194.6 | 1147.0 | 10016 |
+| qpack_decode_100 | 11421.8 | 10934.2 | 93322 |
+| qpack_decode_100_copy | 14025.9 | 13446.6 | 119829 |
+| qpack_encode_100 | 8626.4 | 8399.9 | 52904 |
+| qpack_encoder_stream | 4515.6 | 4417.9 | 51554 |
+| huffman_decode | 9727.5 | 9652.7 | 46517 |
+| frame_parse_headers | 37.6 | 36.1 | 473 |
+| frame_parse_data | 36.6 | 36.0 | 454 |
+| conn_frame_stream | 4373.9 | 4274.2 | 52163 |
+| conn_submit_writev | 2035.8 | 2010.2 | 24222 |
 
-Compared with the direct AnLang path (round 7 native `submit_request_writev`
-4222 ns/request including one conn for 200 requests), `conn_submit_writev`
+Compared with the direct AnLang path (round 10 native `submit_request_writev`
+1197 ns/request including one conn for 200 requests), `conn_submit_writev`
 creates a fresh connection per call and goes through C copies/handles
-(8216 ns/op median, 65784 Ir/op). The C ABI still has no borrowed event-data
+(2036 ns/op median, 24222 Ir/op). The C ABI still has no borrowed event-data
 pointer API; only `writev_stream` returns a borrowed data pointer.
 
 These are C ABI microbenchmarks, not HttpArena end-to-end results; no

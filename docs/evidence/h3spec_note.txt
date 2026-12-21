@@ -1,10 +1,12 @@
-h3spec was not run in this round.
-Local inspection found only old artifacts (no h3spec test executable):
-  /home/zwy/mintSet/build/h3spec-run/h3spec-fix3.log (old run: 86 examples, 5 failures)
-  /home/zwy/mintSet/build/h3spec-run/gdb-run.log (h3_min_server aborts with
-    ngtcp2_conn.c:3618 assertion `conn->negotiated_version' failed)
-  /home/zwy/mintSet/build/h3spec-lib (ngtcp2/nghttp3/uvcpp build directory only)
-No h3spec binary was found under /home/zwy or on PATH, and the local QUIC
-test server artifact crashes during failure injection, so no new h3spec
-result is claimed. Interop evidence used instead: h3-e2e new-run raw log in
-docs/evidence/h3_e2e_new.txt plus nghttp3 differential/split suites.
+h3spec 0.1.15 was run on 2026-12-22 through the loopback UDP harness
+tests/interop/run_h3spec.sh (tests/interop/h3_udp_server.cpp linking
+build/libanhttp3.so and anquic; anhttp3 itself links no sockets/TLS/QUIC).
+Binary: h3spec 0.1.15 linux-x86_64 release binary, sha256
+c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830.
+Result: 86 examples, 6 failures, 1 pending (0-RTT not-selected note).
+All HTTP/3 and QPACK examples pass; the six failures are QUIC/TLS transport
+checks in anquic (no-frames PROTOCOL_VIOLATION, reserved bits in Handshake and
+Short, STOP_SENDING for a non-existing stream, and missing/draft-only
+quic_transport_parameters TLS alerts). Raw log: docs/evidence/h3spec_run.txt.
+This is loopback UDP with a third-party h3spec client, not an independent
+external-network interoperability claim.

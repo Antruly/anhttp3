@@ -1,0 +1,47 @@
+Runs: 3 passes x 15 alternating rounds = 45 samples per tool/workload, taskset -c 0
+Median / min ns per operation. Ratio = nghttp3_native / anhttp3_native (>1 means anhttp3 is faster).
+
+| workload | nghttp3_o3 ns | nghttp3_native ns | anhttp3_native ns | anhttp3_baseline ns | nghttp3_n/anhttp3 | nghttp3_n/nghttp3_o3 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| qpack_decode_browser | 2370.0 / 2170.1 | 2394.7 / 2190.9 | 993.2 / 909.8 | 1055.7 / 961.5 | 2.41x | 1.01x |
+| qpack_decode_100 | 27105.1 / 24915.7 | 27350.6 / 25049.8 | 11343.7 / 10085.7 | 12873.1 / 11504.3 | 2.41x | 1.01x |
+| qpack_encode_browser | 1245.7 / 1132.6 | 1280.6 / 1148.8 | 406.8 / 373.6 | 389.9 / 352.5 | 3.15x | 1.03x |
+| qpack_encode_100 | 16944.4 / 14944.2 | 16895.1 / 15373.6 | 3320.7 / 2969.2 | 3422.5 / 3079.4 | 5.09x | 1.00x |
+| huffman_decode | 21698.8 / 19784.5 | 21767.3 / 19673.7 | 9076.1 / 8299.4 | 9792.8 / 9035.3 | 2.40x | 1.00x |
+| qpack_blocked_stream | 907.8 / 838.2 | 940.4 / 851.5 | 319.3 / 282.1 | 320.0 / 283.8 | 2.95x | 1.04x |
+| qpack_encoder_stream | 10807.7 / 9489.1 | 10793.3 / 9624.2 | 4002.5 / 3562.8 | 4109.3 / 3677.0 | 2.70x | 1.00x |
+| frame_parse_stream | 12883.5 / 11806.9 | 12683.3 / 11419.1 | 3612.7 / 3279.1 | 3686.1 / 3316.5 | 3.51x | 0.98x |
+| request_stream | 1109.2 / 990.6 | 1142.2 / 1041.7 | 203.0 / 185.7 | 210.5 / 184.6 | 5.63x | 1.03x |
+| data_stream | 11120.8 / 9852.0 | 11372.0 / 9959.5 | 4930.5 / 3828.5 | 4968.0 / 3401.2 | 2.31x | 1.02x |
+| qpack_decode_never_index | 28145.6 / 25396.5 | 28382.7 / 25685.6 | 11168.0 / 10126.9 | 12680.1 / 11577.2 | 2.54x | 1.01x |
+| qpack_encode_never_index | 17038.4 / 15644.9 | 16881.7 / 15224.6 | 3424.8 / 3065.0 | 3423.9 / 3106.2 | 4.93x | 0.99x |
+| submit_request_writev | 3650.6 / 3273.7 | 3651.3 / 3407.3 | 1197.0 / 1099.0 | 1189.5 / 1070.0 | 3.05x | 1.00x |
+| submit_response_writev | 1245.0 / 1147.3 | 1284.3 / 1167.2 | 490.0 / 443.9 | 490.9 / 453.7 | 2.62x | 1.03x |
+| graceful_shutdown_drain | 1663.7 / 1504.7 | 1672.8 / 1526.2 | 310.9 / 277.1 | 327.7 / 289.4 | 5.38x | 1.01x |
+| full_request_roundtrip | 13185.3 / 11903.3 | 13181.6 / 12194.5 | 5359.7 / 4811.2 | 5618.3 / 5208.0 | 2.46x | 1.00x |
+| push_promise_stream | - | - | 2518.2 / 2299.9 | 2665.7 / 2502.3 | N/A | N/A |
+| datagram_send_recv | - | - | 17.1 / 15.7 | 17.0 / 15.7 | N/A | N/A |
+
+Peak RSS (MiB, median over runs): nghttp3_o3=17.8, nghttp3_native=17.8, anhttp3_native=17.8, anhttp3_baseline=17.7
+
+data_stream dispatch rate (GB/s = bytes/ns, median): nghttp3_o3=1508.641, nghttp3_native=1475.309, anhttp3_native=3402.741, anhttp3_baseline=3377.056
+
+Stage 1 target >=1.20x nghttp3 native per workload, stage 2 >=1.30x:
+  qpack_decode_browser     ratio=2.41x stage1=pass stage2=pass >=2x=pass
+  qpack_decode_100         ratio=2.41x stage1=pass stage2=pass >=2x=pass
+  qpack_encode_browser     ratio=3.15x stage1=pass stage2=pass >=2x=pass
+  qpack_encode_100         ratio=5.09x stage1=pass stage2=pass >=2x=pass
+  huffman_decode           ratio=2.40x stage1=pass stage2=pass >=2x=pass
+  qpack_blocked_stream     ratio=2.95x stage1=pass stage2=pass >=2x=pass
+  qpack_encoder_stream     ratio=2.70x stage1=pass stage2=pass >=2x=pass
+  frame_parse_stream       ratio=3.51x stage1=pass stage2=pass >=2x=pass
+  request_stream           ratio=5.63x stage1=pass stage2=pass >=2x=pass
+  data_stream              ratio=2.31x stage1=pass stage2=pass >=2x=pass
+  qpack_decode_never_index ratio=2.54x stage1=pass stage2=pass >=2x=pass
+  qpack_encode_never_index ratio=4.93x stage1=pass stage2=pass >=2x=pass
+  submit_request_writev    ratio=3.05x stage1=pass stage2=pass >=2x=pass
+  submit_response_writev   ratio=2.62x stage1=pass stage2=pass >=2x=pass
+  graceful_shutdown_drain  ratio=5.38x stage1=pass stage2=pass >=2x=pass
+  full_request_roundtrip   ratio=2.46x stage1=pass stage2=pass >=2x=pass
+  push_promise_stream      ratio=N/A (no nghttp3 API)
+  datagram_send_recv       ratio=N/A (no nghttp3 API)

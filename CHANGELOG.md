@@ -46,7 +46,22 @@ Entries are generated from conventional commit subjects.
   results and raw logs are recorded in `docs/BENCHMARKS.md` and
   `docs/evidence/`: original 10 remain >=2.33x; never-index and shutdown pass
   >=2x; submit/response/full-roundtrip are below 2x (0.90x/0.63x/1.06x) and
-  peak RSS is 18.2 vs 17.8 MiB, recorded honestly.
+  peak RSS is 18.2 vs 17.8 MiB, recorded honestly. Round 10
+  (`perf/full-http3-2x`) follows with all 16 referenced workloads >=2x:
+  `submit_request_writev` 3.05x, `submit_response_writev` 2.62x,
+  `full_request_roundtrip` 2.46x, never-index 2.54x/4.93x, shutdown 5.38x,
+  peak RSS 17.8 MiB vs nghttp3 native 17.8 MiB (18180 vs 18180 KiB median;
+  baseline 18164 KiB), original 10 median 2.31x-5.63x (`data_stream` 2.31x
+  median / 2.60x min in the final run, 2.43x in the preceding run); raw
+  JSON/CSV in `results/bench_round10.*`.
+- Loopback h3spec harness (`tests/interop/h3_udp_server.cpp`,
+  `tests/interop/run_h3spec.sh`): links the anhttp3 C ABI with anquic for
+  loopback UDP tests; h3spec 0.1.15 run gives 86 examples, 6 failures, 1
+  pending, with all HTTP/3 and QPACK examples passing and the 6 failures are
+  QUIC/TLS transport checks in anquic (`docs/evidence/h3spec_run.txt`).
+- Caller-buffer decoder stream API `qpack_dec_decoder_stream_into(h, hb)` and
+  unit coverage for matching `qpack_dec_decoder_stream` output and buffer
+  reuse.
 - Connection internal QPACK encoder API (C and AnLang): 13 new
   `anhttp3_conn_*` exports (`qpack_enc_set_huffman/set_auto_insert`,
   `qpack_enc_insert_literal`, `qpack_enc_insert_name_ref_static/dynamic`,
@@ -87,6 +102,23 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Connection and QPACK lookups and allocation (round 10): stream and
+  outbound-record lookup tables are hash-indexed with a writable worklist;
+  QPACK encoder/decoder output buffers and state are compacted/reused, decoder
+  flags are lazy, control frames are queued directly, pending blocked-section
+  records keep only their owned bytes handle and length (no string pin), the
+  decoder-stream queue vector is reused until free, duplicate dynamic-table
+  name/value lookups are removed, and indexed/name-ref/base field decoders
+  use single-byte prefixed-integer fast paths. C ABI microbenchmark
+  `conn_submit_writev` drops from 8216.2 ns / 65784 Ir to 2035.8 ns /
+  24222 Ir; `qpack_blocked_stream` rises to 2.95x.
+- Benchmark harness (round 10): the 16 MiB DATA frame stays in a bytes handle
+  and is freed after the timed loop instead of becoming a process-lifetime
+  AnLang string; `qpack_blocked_stream` drains through
+  `qpack_dec_decoder_stream_into` with one reusable bytes buffer. Workload
+  payloads, iteration counts and the four-column protocol are unchanged; this
+  removes the post-`data_stream` retention that caused the round 7 RSS gap
+  (median 17.8 MiB vs nghttp3 native 17.8 MiB, baseline 17.7 MiB).
 - Huffman decoder (round 6): the 14-bit peek loop decodes two symbols per
   iteration while `nbits >= 28` (falling back to the single-peek loop on a trie
   entry), caches the output base once per call for direct overlapping 8-byte
@@ -179,6 +211,11 @@ Entries are generated from conventional commit subjects.
 
 ### Fixed
 
+- Benchmark and blocked-stream string/pin retention (round 10): free the
+  16 MiB DATA frame bytes handle after the timed loop, drop the redundant
+  string pin from pending blocked-section records by reconstructing views from
+  the owned bytes handle + stored length, and keep the decoder-stream queue
+  vector until `qpack_dec_free` instead of malloc/free per decode.
 - Connection QPACK decoder-stream updates: a peer decoder stream fed to
   `anhttp3_conn_recv_stream` on a type-`0x03` unidirectional stream was
   routed to the connection internal encoder, which had no insert API in the

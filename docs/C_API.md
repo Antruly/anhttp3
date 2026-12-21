@@ -667,20 +667,23 @@ helper (one-time setup amortised over the workload's iteration count).
 
 | workload | median ns/op | min ns/op | Ir/op | notes |
 | --- | ---: | ---: | ---: | --- |
-| qpack_decode_browser | 1600.0 | 1091.9 | 10459 | prep encoder stream + decode + decoder-stream drain |
-| qpack_decode_100 | 14108.5 | 10530.5 | 93822 | decode 100-header block + free result |
-| qpack_decode_100_copy | 17408.7 | 12585.1 | 120329 | decode + copy all 100 names/values via accessors |
-| qpack_encode_100 | 14445.0 | 9162.3 | 80127 | encode_flat 100 headers + copy block + free result |
-| qpack_encoder_stream | 6918.2 | 4019.1 | 51543 | feed encoder-stream section |
-| huffman_decode | 9695.0 | 8905.3 | 46517 | 4 KiB Huffman text decode via C ABI |
-| frame_parse_headers | 59.2 | 33.3 | 473 | parse single HEADERS frame (input-copy included) |
-| frame_parse_data | 57.1 | 33.0 | 454 | parse single 5-byte DATA frame (input-copy included) |
-| conn_frame_stream | 6524.6 | 3888.3 | 53160 | new conn + SETTINGS + request stream + events drain + free |
-| conn_submit_writev | 8216.2 | 4789.1 | 65784 | new conn + submit_request + writev borrow + write/ack offsets + free |
+| qpack_decode_browser | 1194.6 | 1147.0 | 10016 | prep encoder stream + decode + decoder-stream drain |
+| qpack_decode_100 | 11421.8 | 10934.2 | 93322 | decode 100-header block + free result |
+| qpack_decode_100_copy | 14025.9 | 13446.6 | 119829 | decode + copy all 100 names/values via accessors |
+| qpack_encode_100 | 8626.4 | 8399.9 | 52904 | encode_flat 100 headers + copy block + free result |
+| qpack_encoder_stream | 4515.6 | 4417.9 | 51554 | feed encoder-stream section |
+| huffman_decode | 9727.5 | 9652.7 | 46517 | 4 KiB Huffman text decode via C ABI |
+| frame_parse_headers | 37.6 | 36.1 | 473 | parse single HEADERS frame (input-copy included) |
+| frame_parse_data | 36.6 | 36.0 | 454 | parse single 5-byte DATA frame (input-copy included) |
+| conn_frame_stream | 4373.9 | 4274.2 | 52163 | new conn + SETTINGS + request stream + events drain + free |
+| conn_submit_writev | 2035.8 | 2010.2 | 24222 | new conn + submit_request + writev borrow + write/ack offsets + free |
 
-Measured on a shared host with load average ~7.5 (18 CPUs); median values are
-higher than earlier quiet-host rounds, while Ir/op is load-independent. Raw
-log: `docs/evidence/bench_capi.txt`.
+Measured on a shared host with load average ~7.1 (18 CPUs); Ir/op is
+load-independent. Raw log: `docs/evidence/bench_capi.txt`. Round 10 updates
+the C ABI path for the new QPACK optimizations (single-byte varint fast paths,
+decoder-stream queue reuse, no pending string pins); `conn_submit_writev`
+dropped from 8216.2 ns / 65784 Ir to 2035.8 ns / 24222 Ir through the
+hash-indexed stream/outbound lookups and lazy/reused connection buffers.
 
 Compared with the native AnLang benchmark in `docs/BENCHMARKS.md`, the
 C ABI rows are slightly higher because every call copies the input into an
@@ -721,7 +724,7 @@ compiler/stdlib primitives.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is
   documented but not exercised by the test suite; all smoke tests are
   single-threaded.
-- Microbenchmark numbers are from one shared host run (load average ~7.5);
+- Microbenchmark numbers are from one shared host run (load average ~7.1);
   no HttpArena or libuvcpp integration benchmark was performed in this change,
   and libuvcpp / HttpArena were not modified.
 - Outbound `writev_stream` borrows a pointer into the connection outbound
@@ -735,7 +738,11 @@ compiler/stdlib primitives.
   implemented (nghttp3 1.20.90 also has no DATAGRAM frame API). Push and
   ORIGIN/PRIORITY_UPDATE have no nghttp3 public-API counterparts in the
   bundled reference, so those benchmarks are anhttp3-only (N/A ratios).
-- External h3spec was not run: local artifacts contain only old logs and a
-  QUIC server wrapper that aborts in ngtcp2; no runnable h3spec binary was
-  present. Interop evidence is the in-process QUIC/TLS pump run in h3-e2e
-  (13/13 PASS with this library, raw log `docs/evidence/h3_e2e_new.txt`).
+- h3spec 0.1.15 was run only through the loopback UDP harness
+  (`tests/interop/run_h3spec.sh`, server `tests/interop/h3_udp_server.cpp`
+  linking this C ABI with anquic): 86 examples, 6 failures, 1 pending; all
+  HTTP/3 and QPACK examples pass and the six failures are QUIC/TLS transport
+  checks in anquic (anhttp3 itself links no sockets/TLS/QUIC). Raw log
+  `docs/evidence/h3spec_run.txt`; this is not an independent external-network
+  interoperability claim. The in-process QUIC/TLS pump h3-e2e also passes
+  13/13 with this library (`docs/evidence/h3_e2e_new.txt`).

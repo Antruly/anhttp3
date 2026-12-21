@@ -127,16 +127,24 @@ no test process was OOM-killed in this round. The C ABI smoke suite includes
 the new lifecycle/push/extension/datagram coverage and the C11 smoke is
 52 checks; `run_tests.sh` supports `ANH3_ONLY=diff_test,...` for split runs.
 
-**h3spec:** not run in this round. Local inspection found no h3spec executable
-(only old logs under `/home/zwy/mintSet/build/h3spec-run/`, including
-`h3spec-fix3.log` with 86 examples / 5 failures from an earlier session and
-`gdb-run.log` showing the local QUIC server wrapper aborting in
-`ngtcp2_conn.c:3618` on `conn->negotiated_version`); see
-`docs/evidence/h3spec_note.txt`. Interop evidence used instead is the
-in-process QUIC/TLS memory pump run `docs/evidence/h3_e2e_new.txt` (13/13 PASS
-with this library) plus the nghttp3 differential and split suites above.
-This is not a substitute for h3spec or real-network interoperability and is
-not claimed as such.
+**h3spec:** run as loopback UDP evidence with h3spec 0.1.15 (linux-x86_64
+release binary, sha256
+`c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830`) via
+`tests/interop/run_h3spec.sh`: `tests/interop/h3_udp_server.cpp` links the
+anhttp3 C ABI with anquic (QUIC v1/TLS 1.3 sans-IO) and runs a loopback UDP
+server; anhttp3 itself still links no sockets, TLS or QUIC transport. Result:
+**86 examples, 6 failures, 1 pending** (pending is the 0-RTT not-selected
+note). All HTTP/3 and QPACK examples pass; the six failures are QUIC/TLS
+transport checks in the anquic layer (PROTOCOL_VIOLATION on no frames
+[Transport 12.4], reserved bits in Handshake/Short [17.2/17.3.1],
+STREAM_STATE_ERROR on STOP_SENDING for a non-existing stream [19.5], and
+missing/draft-only quic_transport_parameters TLS alerts [TLS 8.2]). Raw log:
+`docs/evidence/h3spec_run.txt`; note `docs/evidence/h3spec_note.txt`. This is
+loopback UDP with a third-party h3spec client, not an independent external
+network interoperability claim; the anquic transport layer was not modified.
+The in-process QUIC/TLS memory pump `docs/evidence/h3_e2e_new.txt` (13/13 PASS
+with this library) plus the nghttp3 differential and split suites above remain
+additional evidence (not a substitute for real-network tests).
 
 The differential harness compares verdict/error codes, decoded header lists and
 outbound byte sequences for each command script. The buffer-reuse/fast APIs added

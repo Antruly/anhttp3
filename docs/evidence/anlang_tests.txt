@@ -1,35 +1,21 @@
 $ make check build lib
-/home/zwy/projects/http3-refs/toolchain/anlangc check tests/frame_test.anl
+check ok: anhttp3.main
+check ok: anhttp3.capi
+check ok: anhttp3.qpack_test
 check ok: anhttp3.frame_test
-/home/zwy/projects/http3-refs/toolchain/anlangc check tests/conn_test.anl
 check ok: anhttp3.conn_test
-/home/zwy/projects/http3-refs/toolchain/anlangc check tests/ctest.anl
 check ok: anhttp3.ctest
-/home/zwy/projects/http3-refs/toolchain/anlangc check tests/qtest.anl
 check ok: anhttp3.qtest
-/home/zwy/projects/http3-refs/toolchain/anlangc check tests/lifecycle_test.anl
 check ok: anhttp3.lifecycle_test
-/home/zwy/projects/http3-refs/toolchain/anlangc check tests/bench/bench_anhttp3.anl
 check ok: anhttp3.bench
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native src/main.anl -o build/anhttp3
 anlangc: up to date (build/anhttp3)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/cli_conn.anl -o build/anhttp3_conn
 anlangc: up to date (build/anhttp3_conn)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/qpack_test.anl -o build/qpack_test
 anlangc: up to date (build/qpack_test)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/frame_test.anl -o build/frame_test
 anlangc: up to date (build/frame_test)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/conn_test.anl -o build/conn_test
 anlangc: up to date (build/conn_test)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/ctest.anl -o build/ctest
 anlangc: up to date (build/ctest)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/qtest.anl -o build/qtest
 anlangc: up to date (build/qtest)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --cpu native tests/lifecycle_test.anl -o build/lifecycle_test
 anlangc: up to date (build/lifecycle_test)
-/home/zwy/projects/http3-refs/toolchain/anlangc build --shared --cpu native src/capi.anl -o build/libanhttp3.so
-anlangc: up to date (build/libanhttp3.so)
-
 $ ulimit -v 2000000; timeout 60 ./build/qpack_test
 huffman...
 decode b1...

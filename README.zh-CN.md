@@ -236,39 +236,42 @@ data、shutdown/drain、push、ORIGIN/PRIORITY_UPDATE 与 H3_DATAGRAM）。调�
 4 列交替基准（`ROUNDS=15`、`REPEATS=3`、`taskset -c 0`，以
 `ulimit -v 3000000` 运行），中位 ns/操作（完整报告含 min）。倍数 =
 `nghttp3 -O3 -march=native / anhttp3 --cpu native`（>1 表示 anhttp3 更快）。
-第 7 轮在共享主机 load average 7.51 下测得。
+第 10 轮在共享主机 load average 7.11 下测得。
 
 | 负载 | nghttp3 native | anhttp3 native | 倍数 | 判定 |
 | --- | ---: | ---: | ---: | --- |
-| qpack_decode_browser | 2467.1 ns | 1058.9 ns | 2.33× | 通过 ≥2× |
-| qpack_decode_100 | 27994.0 ns | 11504.6 ns | 2.43× | 通过 ≥2× |
-| qpack_encode_browser | 1316.7 ns | 485.7 ns | 2.71× | 通过 ≥2× |
-| qpack_encode_100 | 17088.3 ns | 5195.6 ns | 3.29× | 通过 ≥2× |
-| huffman_decode | 21902.3 ns | 9153.1 ns | 2.39× | 通过 ≥2× |
-| qpack_blocked_stream | 969.7 ns | 374.8 ns | 2.59× | 通过 ≥2× |
-| qpack_encoder_stream | 11063.7 ns | 4057.8 ns | 2.73× | 通过 ≥2× |
-| frame_parse_stream | 12799.4 ns | 3840.4 ns | 3.33× | 通过 ≥2× |
-| request_stream | 1144.4 ns | 267.4 ns | 4.28× | 通过 ≥2× |
-| data_stream | 12990.0 ns | 5054.5 ns | 2.57× | 通过 ≥2× |
-| qpack_decode_never_index | 28574.7 ns | 11743.8 ns | 2.43× | 通过 ≥2× |
-| qpack_encode_never_index | 17453.5 ns | 5199.8 ns | 3.36× | 通过 ≥2× |
-| submit_request_writev | 3779.0 ns | 4222.3 ns | 0.90× | 未达 <2×（如实记录） |
-| submit_response_writev | 1310.1 ns | 2080.8 ns | 0.63× | 未达 <2×（如实记录） |
-| graceful_shutdown_drain | 1724.3 ns | 595.4 ns | 2.90× | 通过 ≥2× |
-| full_request_roundtrip | 13480.6 ns | 12700.6 ns | 1.06× | 未达 <2×（如实记录） |
-| push_promise_stream | N/A | 5884.8 ns | N/A | nghttp3 无 push submit API |
-| datagram_send_recv | N/A | 72.2 ns | N/A | nghttp3 无 DATAGRAM 帧 API |
+| qpack_decode_browser | 2394.7 ns | 993.2 ns | 2.41× | 通过 ≥2× |
+| qpack_decode_100 | 27350.6 ns | 11343.7 ns | 2.41× | 通过 ≥2× |
+| qpack_encode_browser | 1280.6 ns | 406.8 ns | 3.15× | 通过 ≥2× |
+| qpack_encode_100 | 16895.1 ns | 3320.7 ns | 5.09× | 通过 ≥2× |
+| huffman_decode | 21767.3 ns | 9076.1 ns | 2.40× | 通过 ≥2× |
+| qpack_blocked_stream | 940.4 ns | 319.3 ns | 2.95× | 通过 ≥2× |
+| qpack_encoder_stream | 10793.3 ns | 4002.5 ns | 2.70× | 通过 ≥2× |
+| frame_parse_stream | 12683.3 ns | 3612.7 ns | 3.51× | 通过 ≥2× |
+| request_stream | 1142.2 ns | 203.0 ns | 5.63× | 通过 ≥2× |
+| data_stream | 11372.0 ns | 4930.5 ns | 2.31× | 通过 ≥2× |
+| qpack_decode_never_index | 28382.7 ns | 11168.0 ns | 2.54× | 通过 ≥2× |
+| qpack_encode_never_index | 16881.7 ns | 3424.8 ns | 4.93× | 通过 ≥2× |
+| submit_request_writev | 3651.3 ns | 1197.0 ns | 3.05× | 通过 ≥2× |
+| submit_response_writev | 1284.3 ns | 490.0 ns | 2.62× | 通过 ≥2× |
+| graceful_shutdown_drain | 1672.8 ns | 310.9 ns | 5.38× | 通过 ≥2× |
+| full_request_roundtrip | 13181.6 ns | 5359.7 ns | 2.46× | 通过 ≥2× |
+| push_promise_stream | N/A | 2518.2 ns | N/A | nghttp3 无 push submit API |
+| datagram_send_recv | N/A | 17.1 ns | N/A | nghttp3 无 DATAGRAM 帧 API |
 
-原 10 项仍全部 ≥2.33×（最弱 min 比值 2.40×）。三项连接扩展负载未达 2×：根因是
-`conn.anl` 流/出站记录线性查找，以及每对连接的控制/QPACK 初始化开销；
-`push_promise_stream`/`datagram_send_recv` 无 nghttp3 对应 API。峰值 RSS：
-nghttp3 17.8 MiB、anhttp3 18.2 MiB（baseline 18.1 MiB），本轮 RSS ≤ nghttp3
-**未满足**（+0.4 MiB）。`valk` 源码快照无法构建，不声明 valk 数字。完整表格
-（含 nghttp3 `-O3`、anhttp3 `--cpu baseline`、min、迭代次数、负载说明、callgrind Ir
-与瓶颈分析）见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)，原始日志位于
-`docs/evidence/`。外部 h3spec 本轮未运行（本机无可用可执行文件，见
-`docs/evidence/h3spec_note.txt`）；进程内 QUIC/TLS 内存 pump h3-e2e 使用本库
-13/13 通过（`docs/evidence/h3_e2e_new.txt`）。
+有 nghttp3 对应的 16 项负载中位（及 min）均 ≥2×。原 10 项为 2.31×-5.63×：
+其中 9 项达到此前中位 ≥2.33× 门槛；`data_stream` 本轮最终测量为中位 2.31× /
+min 2.60×，上一次同负载运行测得 2.43×（约 5 µs/次运行，共享主机波动）。峰值
+RSS 中位：nghttp3 native 17.8 MiB（18180 KiB）、anhttp3 native 17.8 MiB
+（18180 KiB）、anhttp3 baseline 17.7 MiB（18164 KiB），中位达到 RSS ≤ nghttp3。
+`valk` 源码快照无法构建，不声明 valk 数字。完整表格（含 nghttp3 `-O3`、
+anhttp3 `--cpu baseline`、min、迭代次数、负载说明、callgrind Ir 与瓶颈分析）见
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)，原始日志位于 `docs/evidence/` 与
+`results/`。h3spec 0.1.15 已通过回环 UDP harness 实际运行
+（`tests/interop/run_h3spec.sh`，anhttp3 C ABI + anquic）：86 examples、
+6 failures、1 pending；全部 HTTP/3 与 QPACK 用例通过，6 项失败均为 anquic 的
+QUIC/TLS 传输层检查（`docs/evidence/h3spec_run.txt`）。进程内 QUIC/TLS 内存
+pump h3-e2e 使用本库 13/13 通过（`docs/evidence/h3_e2e_new.txt`）。
 
 ## 当前状态
 
@@ -282,7 +285,7 @@ anhttp3 处于 pre-1.0 积极开发阶段，面向上述 AnLang 工具链的 Lin
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) —— 环境、负载、测量协议、完整结果、
   RSS 与瓶颈说明。
 - [`docs/C_API.md`](docs/C_API.md) —— C ABI 共享库：导出符号、句柄、所有权/保留
-- [`docs/EVIDENCE.md`](docs/EVIDENCE.md) —— 原始测试/基准证据、h3-e2e 运行与 h3spec 限制。
+- [`docs/EVIDENCE.md`](docs/EVIDENCE.md) —— 原始测试/基准证据、h3-e2e 运行与 h3spec 回环运行。
   缓冲、缓冲与事件语义、线程、测试与微基准。
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、
   [`AGENTS.md`](AGENTS.md)、[`SECURITY.md`](SECURITY.md)、

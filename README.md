@@ -268,43 +268,47 @@ citations and coverage details.
 Four-column alternating benchmark (`ROUNDS=15`, `REPEATS=3`, `taskset -c 0`,
 run with `ulimit -v 3000000`), median ns per operation (min in parentheses in
 the full report). Ratio is `nghttp3 -O3 -march=native / anhttp3 --cpu native`;
->1 means anhttp3 is faster. Round 7 was measured on a shared host with load
-average 7.51.
+>1 means anhttp3 is faster. Round 10 was measured on a shared host with load
+average 7.11.
 
 | Workload | nghttp3 native | anhttp3 native | Ratio | Verdict |
 | --- | ---: | ---: | ---: | --- |
-| qpack_decode_browser | 2467.1 ns | 1058.9 ns | 2.33× | pass ≥2× |
-| qpack_decode_100 | 27994.0 ns | 11504.6 ns | 2.43× | pass ≥2× |
-| qpack_encode_browser | 1316.7 ns | 485.7 ns | 2.71× | pass ≥2× |
-| qpack_encode_100 | 17088.3 ns | 5195.6 ns | 3.29× | pass ≥2× |
-| huffman_decode | 21902.3 ns | 9153.1 ns | 2.39× | pass ≥2× |
-| qpack_blocked_stream | 969.7 ns | 374.8 ns | 2.59× | pass ≥2× |
-| qpack_encoder_stream | 11063.7 ns | 4057.8 ns | 2.73× | pass ≥2× |
-| frame_parse_stream | 12799.4 ns | 3840.4 ns | 3.33× | pass ≥2× |
-| request_stream | 1144.4 ns | 267.4 ns | 4.28× | pass ≥2× |
-| data_stream | 12990.0 ns | 5054.5 ns | 2.57× | pass ≥2× |
-| qpack_decode_never_index | 28574.7 ns | 11743.8 ns | 2.43× | pass ≥2× |
-| qpack_encode_never_index | 17453.5 ns | 5199.8 ns | 3.36× | pass ≥2× |
-| submit_request_writev | 3779.0 ns | 4222.3 ns | 0.90× | fail <2× (recorded) |
-| submit_response_writev | 1310.1 ns | 2080.8 ns | 0.63× | fail <2× (recorded) |
-| graceful_shutdown_drain | 1724.3 ns | 595.4 ns | 2.90× | pass ≥2× |
-| full_request_roundtrip | 13480.6 ns | 12700.6 ns | 1.06× | fail <2× (recorded) |
-| push_promise_stream | N/A | 5884.8 ns | N/A | nghttp3 has no push submit API |
-| datagram_send_recv | N/A | 72.2 ns | N/A | nghttp3 has no DATAGRAM frame API |
+| qpack_decode_browser | 2394.7 ns | 993.2 ns | 2.41× | pass ≥2× |
+| qpack_decode_100 | 27350.6 ns | 11343.7 ns | 2.41× | pass ≥2× |
+| qpack_encode_browser | 1280.6 ns | 406.8 ns | 3.15× | pass ≥2× |
+| qpack_encode_100 | 16895.1 ns | 3320.7 ns | 5.09× | pass ≥2× |
+| huffman_decode | 21767.3 ns | 9076.1 ns | 2.40× | pass ≥2× |
+| qpack_blocked_stream | 940.4 ns | 319.3 ns | 2.95× | pass ≥2× |
+| qpack_encoder_stream | 10793.3 ns | 4002.5 ns | 2.70× | pass ≥2× |
+| frame_parse_stream | 12683.3 ns | 3612.7 ns | 3.51× | pass ≥2× |
+| request_stream | 1142.2 ns | 203.0 ns | 5.63× | pass ≥2× |
+| data_stream | 11372.0 ns | 4930.5 ns | 2.31× | pass ≥2× |
+| qpack_decode_never_index | 28382.7 ns | 11168.0 ns | 2.54× | pass ≥2× |
+| qpack_encode_never_index | 16881.7 ns | 3424.8 ns | 4.93× | pass ≥2× |
+| submit_request_writev | 3651.3 ns | 1197.0 ns | 3.05× | pass ≥2× |
+| submit_response_writev | 1284.3 ns | 490.0 ns | 2.62× | pass ≥2× |
+| graceful_shutdown_drain | 1672.8 ns | 310.9 ns | 5.38× | pass ≥2× |
+| full_request_roundtrip | 13181.6 ns | 5359.7 ns | 2.46× | pass ≥2× |
+| push_promise_stream | N/A | 2518.2 ns | N/A | nghttp3 has no push submit API |
+| datagram_send_recv | N/A | 17.1 ns | N/A | nghttp3 has no DATAGRAM frame API |
 
-The original 10 workloads still clear ≥2.33× (weakest min ratio 2.40×).
-The three connection-scaling workloads are below 2× because of linear
-stream/outbound-record lookup in `conn.anl` and per-pair connection setup;
-`push_promise_stream`/`datagram_send_recv` have no nghttp3 counterpart. Peak
-RSS: nghttp3 17.8 MiB, anhttp3 18.2 MiB (18.1 baseline) — RSS ≤ nghttp3 is
-not met in this round (+0.4 MiB). `valk` could not be built from the
-source-only snapshot, so no valk numbers are claimed. Full tables (including
-nghttp3 `-O3` and anhttp3 `--cpu baseline`, min values, invocation counts,
-payload descriptions, callgrind Ir and remaining-gap analysis) are in
-[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); raw logs are under
-`docs/evidence/`. External h3spec was not run (no runnable local binary; see
-`docs/evidence/h3spec_note.txt`); the in-process QUIC/TLS memory pump h3-e2e
-passes 13/13 with this library (`docs/evidence/h3_e2e_new.txt`).
+All 16 workloads with an nghttp3 counterpart clear ≥2× median (and min).
+The original 10 measure 2.31×-5.63×: 9 of 10 meet the earlier ≥2.33× median
+bar; `data_stream` measured 2.31× median / 2.60× min in the final run and
+2.43× in the preceding identical-workload run (shared-host variance on ~5 us
+per run). Peak RSS median: nghttp3 native 17.8 MiB (18180 KiB), anhttp3
+native 17.8 MiB (18180 KiB), anhttp3 baseline 17.7 MiB (18164 KiB) — RSS ≤
+nghttp3 is met at the median. `valk` could not be built from the source-only
+snapshot, so no valk numbers are claimed. Full tables (including nghttp3 `-O3`
+and anhttp3 `--cpu baseline`, min values, invocation counts, payload
+descriptions, callgrind Ir and remaining-gap analysis) are in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); raw logs are under `docs/evidence/`
+and `results/`. h3spec 0.1.15 was run over the loopback UDP harness
+(`tests/interop/run_h3spec.sh`, anhttp3 C ABI + anquic): 86 examples, 6
+failures, 1 pending; all HTTP/3 and QPACK examples pass and the six failures
+are QUIC/TLS transport checks in anquic (`docs/evidence/h3spec_run.txt`).
+The in-process QUIC/TLS memory pump h3-e2e passes 13/13 with this library
+(`docs/evidence/h3_e2e_new.txt`).
 
 ## Status
 
@@ -319,7 +323,7 @@ runtime dependencies beyond the AnLang runtime/libc.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — environment, workloads,
   measurement protocol, full results, RSS and bottleneck notes.
 - [`docs/C_API.md`](docs/C_API.md) — C ABI shared library: exports, handles,
-- [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — raw test/benchmark evidence, h3-e2e run and h3spec limitation.
+- [`docs/EVIDENCE.md`](docs/EVIDENCE.md) — raw test/benchmark evidence, h3-e2e run and h3spec loopback run.
   ownership/retention, buffer and event semantics, threading, tests and
   microbenchmark.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md),

@@ -1,17 +1,20 @@
+cc -O3 -g -Iinclude tests/bench/bench_capi.c \
+	-Lbuild -lanhttp3 -Wl,-rpath,'$ORIGIN' -o build/bench_capi
+python3 tests/bench/run_capi_bench.py
 anhttp3 C ABI microbenchmark (not HttpArena): 9 rounds, pinned_core=0
 Includes C ABI input copies, result-handle allocation/free and caller-buffer copies where noted; lib built with --cpu native.
 
 | workload | median ns/op | min ns/op | Ir/op |
 | --- | ---: | ---: | ---: |
-| qpack_decode_browser | 1600.0 | 1091.9 | 10459 |
-| qpack_decode_100 | 14108.5 | 10530.5 | 93822 |
-| qpack_decode_100_copy | 17408.7 | 12585.1 | 120329 |
-| qpack_encode_100 | 14445.0 | 9162.3 | 80127 |
-| qpack_encoder_stream | 6918.2 | 4019.1 | 51543 |
-| huffman_decode | 9695.0 | 8905.3 | 46517 |
-| frame_parse_headers | 59.2 | 33.3 | 473 |
-| frame_parse_data | 57.1 | 33.0 | 454 |
-| conn_frame_stream | 6524.6 | 3888.3 | 53160 |
-| conn_submit_writev | 8216.2 | 4789.1 | 65784 |
+| qpack_decode_browser | 1194.6 | 1147.0 | 10016 |
+| qpack_decode_100 | 11421.8 | 10934.2 | 93322 |
+| qpack_decode_100_copy | 14025.9 | 13446.6 | 119829 |
+| qpack_encode_100 | 8626.4 | 8399.9 | 52904 |
+| qpack_encoder_stream | 4515.6 | 4417.9 | 51554 |
+| huffman_decode | 9727.5 | 9652.7 | 46517 |
+| frame_parse_headers | 37.6 | 36.1 | 473 |
+| frame_parse_data | 36.6 | 36.0 | 454 |
+| conn_frame_stream | 4373.9 | 4274.2 | 52163 |
+| conn_submit_writev | 2035.8 | 2010.2 | 24222 |
 
 Ir: Callgrind Ir per operation measured only inside the named workload helper (one-time setup amortised over the workload's iteration count).
