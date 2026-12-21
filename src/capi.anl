@@ -1,0 +1,723 @@
+(anl 1
+  (module anhttp3.capi)
+
+  ;; C ABI shared library for anhttp3.  Exported symbols use the anhttp3_
+  ;; prefix; the public header is include/anhttp3.h.  All C entry points copy
+  ;; caller input into private AnLang buffers and write results only into
+  ;; caller buffers or explicit result handles.
+
+  (import "model.anl"
+    (only qpack_result encode_result h3_recv_result h3_frame h3_drain_stats
+          buf_result u64_result
+          qp_ok qp_blocked qp_err
+          rx_ok rx_conn_error rx_stream_error
+          role_client role_server
+          st_get st_get64 st_get_handle
+          handle_to_lo handle_to_hi handle_from))
+  (import "frame.anl"
+    (only varint_size varint_put varint_get frame_header_put frame_parse
+          settings_validate settings_put_entry))
+  (import "huffman.anl"
+    (only huffman_encoded_len huffman_encode_append huffman_decode_append))
+  (import "qpack_common.anl" (only dt_capacity))
+  (import "qpack_dec.anl"
+    (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
+          qpack_dec_decode_section qpack_dec_resume qpack_dec_blocked
+          qpack_dec_blocked_count qpack_dec_decoder_stream
+          qpack_dec_cancel_stream qpack_dec_insert_count
+          qpack_dec_set_max_field_section_size))
+  (import "qpack_enc.anl"
+    (only qpack_enc_new qpack_enc_free qpack_enc_encode
+          qpack_enc_encoder_stream qpack_enc_recv_decoder_stream
+          qpack_enc_set_huffman qpack_enc_set_base qpack_enc_set_auto_insert
+          qpack_enc_insert_literal qpack_enc_insert_name_ref_static
+          qpack_enc_insert_name_ref_dynamic qpack_enc_duplicate
+          qpack_enc_insert_count qpack_enc_known_received
+          qpack_enc_set_capacity qpack_enc_set_max_capacity
+          qpack_enc_blocked_streams))
+  (import "conn.anl"
+    (only h3_conn_new h3_conn_free h3_recv_stream_full h3_fin_stream
+          h3_recv_encoder_stream h3_cancel_stream h3_set_request_method
+          h3_event_count h3_event_type h3_event_stream_id h3_event_flags
+          h3_event_data h3_event_hdr_count h3_event_kv_count h3_event_kv_id
+          h3_event_kv_value h3_event_id h3_event_hdr_name h3_event_hdr_value
+          h3_event_pop h3_event_clear h3_events_drain
+          h3_emit h3_emit_settings h3_emit_goaway h3_emit_max_push_id
+          h3_emit_cancel_push h3_emit_qpack_enc h3_emit_qpack_dec
+          h3_emit_headers h3_emit_data h3_emit_push_promise h3_send_frame
+          h3_conn_role h3_conn_stream_count h3_conn_qpack_insert_count))
+
+  ;; ------------------------------------------------------------------
+  ;; Return codes (kept in sync with include/anhttp3.h)
+  ;; ------------------------------------------------------------------
+
+  (fn rc_ok (params) (ret i64) (effects) (return (const i64 0)))
+  (fn rc_more (params) (ret i64) (effects) (return (const i64 1)))
+  (fn rc_blocked (params) (ret i64) (effects) (return (const i64 2)))
+  (fn rc_invalid (params) (ret i64) (effects) (return (const i64 -1)))
+  (fn rc_no_mem (params) (ret i64) (effects) (return (const i64 -2)))
+  (fn rc_too_small (params) (ret i64) (effects) (return (const i64 -3)))
+  (fn rc_qpack (params) (ret i64) (effects) (return (const i64 -4)))
+  (fn rc_no_header (params) (ret i64) (effects) (return (const i64 -5)))
+  (fn rc_no_event (params) (ret i64) (effects) (return (const i64 -6)))
+  (fn rc_huffman (params) (ret i64) (effects) (return (const i64 -7)))
+  (fn rc_frame (params) (ret i64) (effects) (return (const i64 -8)))
+  (fn rc_no_kv (params) (ret i64) (effects) (return (const i64 -9)))
+
+  (fn res_ok (params) (ret i64) (effects) (return (const i64 0)))
+  (fn res_blocked (params) (ret i64) (effects) (return (const i64 1)))
+  (fn res_error (params) (ret i64) (effects) (return (const i64 2)))
+
+  (fn max_input_len (params) (ret u64) (effects)
+    (return (const u64 281474976710656)))
+  (fn max_varint (params) (ret u64) (effects)
+    (return (const u64 4611686018427387903)))
+  (fn max_u32 (params) (ret u64) (effects)
+    (return (const u64 4294967295)))
+  (fn max_headers (params) (ret u64) (effects)
+    (return (const u64 1048576)))
+  (fn max_spans (params) (ret u64) (effects)
+    (return (const u64 16777216)))
+
+  ;; ------------------------------------------------------------------
+  ;; Raw pointer helpers (unsafe internals only; pointer availability is
+  ;; checked by the exported wrappers before any dereference)
+  ;; ------------------------------------------------------------------
+
+  (fn ld_u8 (params (addr u64) (off u64)) (ret u64) (effects) (safety unsafe)
+    (let p (ptr.from_u64 u8 (add addr off)))
+    (return (cast wrap u64 (ptr.load p))))
+
+  (fn st_u8 (params (addr u64) (off u64) (v u64)) (ret unit) (effects) (safety unsafe)
+    (let p (ptr.from_u64 u8 (add addr off)))
+    (ptr.store p (cast wrap u8 v))
+    (return (const unit)))
+
+  (fn ld_u32 (params (addr u64) (off u64)) (ret u64) (effects) (safety unsafe)
+    (let p (ptr.from_u64 u32 (add addr off)))
+    (return (cast wrap u64 (ptr.load p))))
+
+  (fn ld_u64 (params (addr u64) (off u64)) (ret u64) (effects) (safety unsafe)
+    (let p (ptr.from_u64 u64 (add addr off)))
+    (return (ptr.load p)))
+
+  (fn st_u64 (params (addr u64) (off u64) (v u64)) (ret unit) (effects) (safety unsafe)
+    (let p (ptr.from_u64 u64 (add addr off)))
+    (ptr.store p v)
+    (return (const unit)))
+
+  (fn st_u64_ptr
+    (params (out (rawptr-mut u64)) (off u64) (v u64))
+    (ret unit)
+    (effects)
+    (safety unsafe)
+    (call st_u64 (ptr.to_u64 out) off v)
+    (return (const unit)))
+
+  (fn write_nul
+    (params (out (rawptr-mut u8)) (off u64))
+    (ret unit)
+    (effects)
+    (safety unsafe)
+    (call st_u8 (ptr.to_u64 out) off (const u64 0))
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; Caller buffer contract (same two-phase rules as the other C ABIs):
+  ;;   out_len required and set to 0 initially;
+  ;;   out == NULL && cap == 0 is a size query;
+  ;;   out == NULL && cap > 0 is invalid;
+  ;;   cap < required -> BUFFER_TOO_SMALL with *out_len = required;
+  ;;   cap >= len writes len bytes and also a trailing NUL when cap >= len+1.
+  ;; ------------------------------------------------------------------
+
+  (fn prep_output
+    (params (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret bool)
+    (effects alloc)
+    (safety unsafe)
+    (if (ptr.is_null out_len)
+      (do (return (const bool false))) (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (const bool false))) (do))
+    (return (const bool true)))
+
+  ;; Returns 0 = done (empty output), 1 = BUFFER_TOO_SMALL, 2 = proceed.
+  (fn output_check
+    (params (required u64) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (eq required (const u64 0))
+      (do
+        (if (and (not (ptr.is_null out)) (ge cap (const u64 1)))
+          (do (call write_nul out (const u64 0))) (do))
+        (ptr.store out_len (const u64 0))
+        (return (const i64 0)))
+      (do))
+    (if (ptr.is_null out)
+      (do (ptr.store out_len required) (return (const i64 1))) (do))
+    (if (lt cap required)
+      (do (ptr.store out_len required) (return (const i64 1))) (do))
+    (return (const i64 2)))
+
+  (fn copy_string_payload
+    (params (s string) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (let n (str.len s))
+    (if (eq n (const u64 0))
+      (do
+        (if (and (not (ptr.is_null out)) (ge cap (const u64 1)))
+          (do (call write_nul out (const u64 0))) (do))
+        (ptr.store out_len (const u64 0))
+        (return (call rc_ok)))
+      (do))
+    (let b (bytes.new (add n (const u64 1))))
+    (if (le b (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let ap (bytes.append_str b s))
+    (if (not ap)
+      (do
+        (bytes.free b)
+        (return (call rc_no_mem)))
+      (do))
+    (let ok (bytes.copy_to_raw b (const u64 0) out n))
+    (bytes.free b)
+    (if (not ok)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (if (ge cap (add n (const u64 1)))
+      (do (call write_nul out n)) (do))
+    (ptr.store out_len n)
+    (return (call rc_ok)))
+
+  (fn emit_string_prepped
+    (params (s string) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (let n (str.len s))
+    (let oc (call output_check n out cap out_len))
+    (if (eq oc (const i64 0)) (do (return (call rc_ok))) (do))
+    (if (eq oc (const i64 1)) (do (return (call rc_too_small))) (do))
+    (return (call copy_string_payload s out cap out_len)))
+
+  (fn copy_from_string
+    (params (s string) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (return (call emit_string_prepped s out cap out_len)))
+
+  (fn emit_bytes_prepped
+    (params (src i64) (off u64) (len u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (let oc (call output_check len out cap out_len))
+    (if (eq oc (const i64 0)) (do (return (call rc_ok))) (do))
+    (if (eq oc (const i64 1)) (do (return (call rc_too_small))) (do))
+    (if (le src (const i64 0))
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (let ok (bytes.copy_to_raw src off out len))
+    (if (not ok)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (if (ge cap (add len (const u64 1)))
+      (do (call write_nul out len)) (do))
+    (ptr.store out_len len)
+    (return (call rc_ok)))
+
+  (fn copy_from_bytes
+    (params (src i64) (off u64) (len u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (return (call emit_bytes_prepped src off len out cap out_len)))
+
+  (fn input_bytes
+    (params (data (rawptr u8)) (len u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (const i64 0))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (const i64 0))) (do))
+    (return (bytes.new_from_raw data len)))
+
+  (fn bytes_from_string
+    (params (s string))
+    (ret i64)
+    (effects alloc)
+    (let n (str.len s))
+    (if (eq n (const u64 0))
+      (do (return (bytes.new (const u64 1)))) (do))
+    (let b (bytes.new (add n (const u64 1))))
+    (if (le b (const i64 0))
+      (do (return (const i64 0))) (do))
+    (let ok (bytes.append_str b s))
+    (if (not ok)
+      (do
+        (bytes.free b)
+        (return (const i64 0)))
+      (do))
+    (return b))
+
+  (fn carrier_new
+    (params (size u64))
+    (ret i64)
+    (effects alloc)
+    (let c (bytes.new size))
+    (if (le c (const i64 0))
+      (do (return (const i64 0))) (do))
+    (let sl (bytes.set_len c size))
+    (if (not sl)
+      (do
+        (bytes.free c)
+        (return (const i64 0)))
+      (do))
+    (return c))
+
+  (fn carrier_get
+    (params (id i64) (off u64))
+    (ret u64)
+    (effects alloc)
+    (if (le id (const i64 0))
+      (do (return (const u64 0))) (do))
+    (return (bytes.load_u64_le id off (const u64 0))))
+
+  (fn carrier_set
+    (params (id i64) (off u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let ok (bytes.store_u64_le id off v))
+    (drop ok)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; QUIC varints (RFC 9000 section 16)
+  ;; ------------------------------------------------------------------
+
+  (fn anhttp3_abi_version
+    (doc "C ABI version (1).")
+    (params)
+    (ret u64)
+    (effects)
+    (export c)
+    (return (const u64 1)))
+
+  (fn anhttp3_varint_size
+    (doc "Encoded byte length of a QUIC varint (1, 2, 4 or 8).")
+    (params (v u64))
+    (ret u64)
+    (effects)
+    (export c)
+    (return (call varint_size v)))
+
+  (fn anhttp3_varint_encode
+    (doc "Encode a QUIC varint into a caller buffer (buffer semantics).")
+    (params (v u64) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (if (gt v (call max_varint))
+      (do (return (call rc_invalid))) (do))
+    (let n (call varint_size v))
+    (let oc (call output_check n out cap out_len))
+    (if (eq oc (const i64 0)) (do (return (call rc_ok))) (do))
+    (if (eq oc (const i64 1)) (do (return (call rc_too_small))) (do))
+    (let addr (ptr.to_u64 out))
+    (if (lt v (const u64 64))
+      (do (call st_u8 addr (const u64 0) v)) (do))
+    (if (and (ge v (const u64 64)) (lt v (const u64 16384)))
+      (do
+        (call st_u8 addr (const u64 0) (bor (const u64 64) (shr v (const u64 8))))
+        (call st_u8 addr (const u64 1) (band v (const u64 255))))
+      (do))
+    (if (and (ge v (const u64 16384)) (lt v (const u64 1073741824)))
+      (do
+        (call st_u8 addr (const u64 0) (bor (const u64 128) (shr v (const u64 24))))
+        (call st_u8 addr (const u64 1) (band (shr v (const u64 16)) (const u64 255)))
+        (call st_u8 addr (const u64 2) (band (shr v (const u64 8)) (const u64 255)))
+        (call st_u8 addr (const u64 3) (band v (const u64 255))))
+      (do))
+    (if (ge v (const u64 1073741824))
+      (do
+        (call st_u8 addr (const u64 0) (bor (const u64 192) (shr v (const u64 56))))
+        (call st_u8 addr (const u64 1) (band (shr v (const u64 48)) (const u64 255)))
+        (call st_u8 addr (const u64 2) (band (shr v (const u64 40)) (const u64 255)))
+        (call st_u8 addr (const u64 3) (band (shr v (const u64 32)) (const u64 255)))
+        (call st_u8 addr (const u64 4) (band (shr v (const u64 24)) (const u64 255)))
+        (call st_u8 addr (const u64 5) (band (shr v (const u64 16)) (const u64 255)))
+        (call st_u8 addr (const u64 6) (band (shr v (const u64 8)) (const u64 255)))
+        (call st_u8 addr (const u64 7) (band v (const u64 255))))
+      (do))
+    (if (ge cap (add n (const u64 1)))
+      (do (call write_nul out n)) (do))
+    (ptr.store out_len n)
+    (return (call rc_ok)))
+
+  (fn anhttp3_varint_decode
+    (doc "Decode a QUIC varint: 0 OK, 1 MORE (incomplete), negative on bad arguments.")
+    (params (data (rawptr u8)) (len u64)
+            (out_value (rawptr-mut u64)) (out_consumed (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (or (ptr.is_null out_value) (ptr.is_null out_consumed))
+      (do (return (call rc_invalid))) (do))
+    (call st_u64_ptr out_value (const u64 0) (const u64 0))
+    (call st_u64_ptr out_consumed (const u64 0) (const u64 0))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (if (eq len (const u64 0))
+      (do (return (call rc_more))) (do))
+    (let addr (ptr.to_u64 data))
+    (let first (call ld_u8 addr (const u64 0)))
+    (let tag (shr first (const u64 6)))
+    (let n (shl (const u64 1) tag))
+    (if (gt n len)
+      (do (return (call rc_more))) (do))
+    (let v (band first (const u64 63)))
+    (let i (const u64 1))
+    (while (lt i n)
+      (do
+        (let b (call ld_u8 addr i))
+        (set v (bor (shl v (const u64 8)) b))
+        (set i (add i (const u64 1)))))
+    (call st_u64_ptr out_value (const u64 0) v)
+    (call st_u64_ptr out_consumed (const u64 0) n)
+    (return (call rc_ok)))
+
+  ;; ------------------------------------------------------------------
+  ;; HTTP/3 frame headers and settings
+  ;; ------------------------------------------------------------------
+
+  (fn anhttp3_frame_parse
+    (doc "Parse one HTTP/3 frame from data[0..len); returns 0 incomplete, 1 complete, 2 error. out receives type/length/payload_offset/payload_length/header_length.")
+    (params (data (rawptr u8)) (len u64)
+            (out (rawptr-mut u8)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (ptr.is_null out)
+      (do (return (call rc_invalid))) (do))
+    (let oaddr (ptr.to_u64 out))
+    (call st_u64 oaddr (const u64 0) (const u64 0))
+    (call st_u64 oaddr (const u64 8) (const u64 0))
+    (call st_u64 oaddr (const u64 16) (const u64 0))
+    (call st_u64 oaddr (const u64 24) (const u64 0))
+    (call st_u64 oaddr (const u64 32) (const u64 0))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (let hb (bytes.new_from_raw data len))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let s (bytes.as_string hb (const u64 0) len))
+    (let f (call frame_parse s (const u64 0) len))
+    (let status (get f status))
+    (call st_u64 oaddr (const u64 0) (get f ftype))
+    (call st_u64 oaddr (const u64 8) (get f flen))
+    (call st_u64 oaddr (const u64 16) (get f payload_off))
+    (call st_u64 oaddr (const u64 24) (get f payload_len))
+    (call st_u64 oaddr (const u64 32) (get f header_len))
+    (drop f)
+    (bytes.free hb)
+    (return status))
+
+  (fn anhttp3_frame_build
+    (doc "Build a complete HTTP/3 frame (header + payload) into a caller buffer.")
+    (params (ftype u64) (payload (rawptr u8)) (payload_len u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null payload) (gt payload_len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (or (gt ftype (call max_varint)) (gt payload_len (call max_varint)))
+      (do (return (call rc_invalid))) (do))
+    (let required (add (add (call varint_size ftype)
+                            (call varint_size payload_len))
+                       payload_len))
+    (let oc (call output_check required out cap out_len))
+    (if (eq oc (const i64 1))
+      (do (return (call rc_too_small))) (do))
+    (let hb (bytes.new (add required (const u64 1))))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let ok1 (call frame_header_put hb ftype payload_len))
+    (let ok2 (bytes.append_raw hb payload payload_len))
+    (if (not (and ok1 ok2))
+      (do
+        (bytes.free hb)
+        (return (call rc_no_mem)))
+      (do))
+    (let ok3 (bytes.copy_to_raw hb (const u64 0) out required))
+    (bytes.free hb)
+    (if (not ok3)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (if (ge cap (add required (const u64 1)))
+      (do (call write_nul out required)) (do))
+    (ptr.store out_len required)
+    (return (call rc_ok)))
+
+  (fn anhttp3_settings_validate
+    (doc "Validate a SETTINGS payload; 0 or H3_FRAME_ERROR (262) / H3_SETTINGS_ERROR (265).")
+    (params (data (rawptr u8)) (len u64) (role u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (if (gt role (const u64 1))
+      (do (return (call rc_invalid))) (do))
+    (let hb (bytes.new_from_raw data len))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let s (bytes.as_string hb (const u64 0) len))
+    (let er (call settings_validate s (const u64 0) len role))
+    (bytes.free hb)
+    (return (cast wrap i64 er)))
+
+  (fn anhttp3_settings_put_entry
+    (doc "Encode one SETTINGS entry (id + value varints) into a caller buffer.")
+    (params (id u64) (value u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (if (or (gt id (call max_varint)) (gt value (call max_varint)))
+      (do (return (call rc_invalid))) (do))
+    (let required (add (call varint_size id) (call varint_size value)))
+    (let oc (call output_check required out cap out_len))
+    (if (eq oc (const i64 1))
+      (do (return (call rc_too_small))) (do))
+    (let hb (bytes.new (add required (const u64 1))))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let ok1 (call settings_put_entry hb id value))
+    (if (not ok1)
+      (do
+        (bytes.free hb)
+        (return (call rc_no_mem)))
+      (do))
+    (let ok2 (bytes.copy_to_raw hb (const u64 0) out required))
+    (bytes.free hb)
+    (if (not ok2)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (if (ge cap (add required (const u64 1)))
+      (do (call write_nul out required)) (do))
+    (ptr.store out_len required)
+    (return (call rc_ok)))
+
+  ;; ------------------------------------------------------------------
+  ;; Huffman codec (RFC 7541 appendix B)
+  ;; ------------------------------------------------------------------
+
+  (fn anhttp3_huffman_encode
+    (doc "Huffman-encode data into a caller buffer.")
+    (params (data (rawptr u8)) (len u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (let inb (bytes.new_from_raw data len))
+    (if (le inb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let s (bytes.as_string inb (const u64 0) len))
+    (let required (call huffman_encoded_len s (const u64 0) len))
+    (let oc (call output_check required out cap out_len))
+    (if (eq oc (const i64 0))
+      (do
+        (bytes.free inb)
+        (return (call rc_ok)))
+      (do))
+    (if (eq oc (const i64 1))
+      (do
+        (bytes.free inb)
+        (return (call rc_too_small)))
+      (do))
+    (let hb (bytes.new (add required (const u64 16))))
+    (if (le hb (const i64 0))
+      (do
+        (bytes.free inb)
+        (return (call rc_no_mem)))
+      (do))
+    (let ok (call huffman_encode_append hb s (const u64 0) len))
+    (if (not ok)
+      (do
+        (bytes.free hb)
+        (bytes.free inb)
+        (return (call rc_no_mem)))
+      (do))
+    (let cp (bytes.copy_to_raw hb (const u64 0) out required))
+    (bytes.free hb)
+    (bytes.free inb)
+    (if (not cp)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (if (ge cap (add required (const u64 1)))
+      (do (call write_nul out required)) (do))
+    (ptr.store out_len required)
+    (return (call rc_ok)))
+
+  (fn anhttp3_huffman_decode
+    (doc "Huffman-decode data into a caller buffer; -7 (ANHTTP3_ERR_HUFFMAN) on invalid input.")
+    (params (data (rawptr u8)) (len u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (not (call prep_output out cap out_len))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (let inb (bytes.new_from_raw data len))
+    (if (le inb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let s (bytes.as_string inb (const u64 0) len))
+    (let hb (bytes.new (add (shr (mul len (const u64 13)) (const u64 3)) (const u64 32))))
+    (if (le hb (const i64 0))
+      (do
+        (bytes.free inb)
+        (return (call rc_no_mem)))
+      (do))
+    (let ok (call huffman_decode_append hb s (const u64 0) len))
+    (bytes.free inb)
+    (if (not ok)
+      (do
+        (bytes.free hb)
+        (return (call rc_huffman)))
+      (do))
+    (let outn (bytes.len hb))
+    (let oc (call output_check outn out cap out_len))
+    (if (eq oc (const i64 0))
+      (do
+        (bytes.free hb)
+        (return (call rc_ok)))
+      (do))
+    (if (eq oc (const i64 1))
+      (do
+        (bytes.free hb)
+        (return (call rc_too_small)))
+      (do))
+    (let cp (bytes.copy_to_raw hb (const u64 0) out outn))
+    (bytes.free hb)
+    (if (not cp)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid)))
+      (do))
+    (if (ge cap (add outn (const u64 1)))
+      (do (call write_nul out outn)) (do))
+    (ptr.store out_len outn)
+    (return (call rc_ok)))
+
+  ;; ------------------------------------------------------------------
+  ;; Error names
+  ;; ------------------------------------------------------------------
+
+  (fn error_message
+    (params (code i64))
+    (ret string)
+    (effects)
+    (if (eq code (const i64 -1)) (do (return "invalid argument")) (do))
+    (if (eq code (const i64 -2)) (do (return "out of memory")) (do))
+    (if (eq code (const i64 -3)) (do (return "buffer too small")) (do))
+    (if (eq code (const i64 -4)) (do (return "qpack error")) (do))
+    (if (eq code (const i64 -5)) (do (return "header index out of range")) (do))
+    (if (eq code (const i64 -6)) (do (return "event index out of range")) (do))
+    (if (eq code (const i64 -7)) (do (return "invalid huffman input")) (do))
+    (if (eq code (const i64 -8)) (do (return "invalid frame")) (do))
+    (if (eq code (const i64 -9)) (do (return "key-value index out of range")) (do))
+    (if (eq code (const i64 0)) (do (return "ok")) (do))
+    (if (eq code (const i64 256)) (do (return "H3_NO_ERROR")) (do))
+    (if (eq code (const i64 257)) (do (return "H3_GENERAL_PROTOCOL_ERROR")) (do))
+    (if (eq code (const i64 258)) (do (return "H3_INTERNAL_ERROR")) (do))
+    (if (eq code (const i64 259)) (do (return "H3_STREAM_CREATION_ERROR")) (do))
+    (if (eq code (const i64 260)) (do (return "H3_CLOSED_CRITICAL_STREAM")) (do))
+    (if (eq code (const i64 261)) (do (return "H3_FRAME_UNEXPECTED")) (do))
+    (if (eq code (const i64 262)) (do (return "H3_FRAME_ERROR")) (do))
+    (if (eq code (const i64 263)) (do (return "H3_EXCESSIVE_LOAD")) (do))
+    (if (eq code (const i64 264)) (do (return "H3_ID_ERROR")) (do))
+    (if (eq code (const i64 265)) (do (return "H3_SETTINGS_ERROR")) (do))
+    (if (eq code (const i64 266)) (do (return "H3_MISSING_SETTINGS")) (do))
+    (if (eq code (const i64 267)) (do (return "H3_REQUEST_REJECTED")) (do))
+    (if (eq code (const i64 268)) (do (return "H3_REQUEST_CANCELLED")) (do))
+    (if (eq code (const i64 269)) (do (return "H3_REQUEST_INCOMPLETE")) (do))
+    (if (eq code (const i64 270)) (do (return "H3_MESSAGE_ERROR")) (do))
+    (if (eq code (const i64 271)) (do (return "H3_CONNECT_ERROR")) (do))
+    (if (eq code (const i64 272)) (do (return "H3_VERSION_FALLBACK")) (do))
+    (if (eq code (const i64 512)) (do (return "QPACK_DECOMPRESSION_FAILED")) (do))
+    (if (eq code (const i64 513)) (do (return "QPACK_ENCODER_STREAM_ERROR")) (do))
+    (if (eq code (const i64 514)) (do (return "QPACK_DECODER_STREAM_ERROR")) (do))
+    (return "unknown error"))
+
+  (fn anhttp3_error_name
+    (doc "Copy a human-readable name for a C return code or HTTP/3/QPACK error code.")
+    (params (code i64) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_from_string (call error_message code) out cap out_len)))
+)
