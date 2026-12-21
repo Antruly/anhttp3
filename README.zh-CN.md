@@ -212,21 +212,24 @@ anhttp3 更快）。
 
 | 负载 | nghttp3 native | anhttp3 native | 倍数 | 第一阶段 (≥1.20×) | 第二阶段 (≥1.30×) |
 | --- | ---: | ---: | ---: | --- | --- |
-| qpack_decode_browser | 2430.3 ns | 1214.7 ns | 2.00× | 通过 | 通过 |
-| qpack_decode_100 | 27568.7 ns | 15565.7 ns | 1.77× | 通过 | 通过 |
-| qpack_encode_browser | 1280.8 ns | 437.3 ns | 2.93× | 通过 | 通过 |
-| qpack_encode_100 | 17214.1 ns | 5062.2 ns | 3.40× | 通过 | 通过 |
-| huffman_decode | 21655.9 ns | 10334.8 ns | 2.10× | 通过 | 通过 |
-| qpack_blocked_stream | 935.0 ns | 371.1 ns | 2.52× | 通过 | 通过 |
-| qpack_encoder_stream | 10831.3 ns | 5761.5 ns | 1.88× | 通过 | 通过 |
-| frame_parse_stream | 13036.3 ns | 3575.7 ns | 3.65× | 通过 | 通过 |
-| request_stream | 1134.2 ns | 345.2 ns | 3.29× | 通过 | 通过 |
-| data_stream | 12151.5 ns | 6029.8 ns | 2.02× | 通过 | 通过 |
+| qpack_decode_browser | 2504.8 ns | 1141.3 ns | 2.19× | 通过 | 通过 |
+| qpack_decode_100 | 28925.3 ns | 13093.8 ns | 2.21× | 通过 | 通过 |
+| qpack_encode_browser | 1315.4 ns | 483.3 ns | 2.72× | 通过 | 通过 |
+| qpack_encode_100 | 17823.4 ns | 5256.6 ns | 3.39× | 通过 | 通过 |
+| huffman_decode | 22727.0 ns | 10393.6 ns | 2.19× | 通过 | 通过 |
+| qpack_blocked_stream | 978.7 ns | 389.6 ns | 2.51× | 通过 | 通过 |
+| qpack_encoder_stream | 11155.1 ns | 4740.0 ns | 2.35× | 通过 | 通过 |
+| frame_parse_stream | 13595.7 ns | 3860.9 ns | 3.52× | 通过 | 通过 |
+| request_stream | 1188.2 ns | 352.5 ns | 3.37× | 通过 | 通过 |
+| data_stream | 12770.2 ns | 6321.2 ns | 2.02× | 通过 | 通过 |
 
-第一阶段 10/10 通过；第二阶段 10/10 通过。峰值 RSS：nghttp3 17.8 MiB、anhttp3
-17.7 MiB（较第三轮 19.1 MiB、第二轮 37.1 MiB 下降：复用流/解码/编码缓冲并压缩
-解码器状态；两侧均包含 16 MiB `data_stream` 帧）。`valk` 源码快照无法构建且完整
-克隆在当前环境超时，因此不声明 valk 数字。完整表格（含 nghttp3 `-O3` 与 anhttp3 `--cpu baseline`、min 值、迭代次数、
+第一阶段 10/10 通过；第二阶段 10/10 通过。第五轮最弱两项均超过 2.0×
+（`qpack_decode_100` 2.21×、`qpack_encoder_stream` 2.35×），
+`huffman_decode` 与 `qpack_decode_browser` 为 2.19×，`data_stream` 保持 2.02×。
+峰值 RSS：nghttp3 17.8 MiB、anhttp3 17.7 MiB（较第三轮 19.1 MiB、第二轮
+37.1 MiB 下降：复用流/解码/编码缓冲并压缩解码器状态；两侧均包含 16 MiB
+`data_stream` 帧）。`valk` 源码快照无法构建且完整克隆在当前环境超时，因此不
+声明 valk 数字。完整表格（含 nghttp3 `-O3` 与 anhttp3 `--cpu baseline`、min 值、迭代次数、
 负载说明、callgrind Ir 与瓶颈分析）见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
 
 ## 当前状态

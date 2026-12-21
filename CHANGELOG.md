@@ -34,6 +34,24 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Huffman decoder (round 5): repacked the 14-bit peek table so the consumed
+  bit count occupies the top nibble (single-shift extraction, zero marks trie
+  fallback, output length in bits 16..17), refills the left-aligned bit window
+  with 8-byte loads in masked 6/7-byte steps, writes decoded symbols through
+  one overlapping unchecked 8-byte store instead of a 4-byte accumulator flush,
+  drops the redundant main-loop bit-count check, validates all-ones padding
+  <=7 bits before table lookup, and derives the bit count in place after the
+  payload store. `huffman_decode_append` Ir drops 34.5% and
+  `qpack_decode_100` reaches 2.21x over nghttp3 (2.19x for `huffman_decode`).
+- QPACK dynamic table/decoder stream (round 5): cached vector-base raw word
+  access (`model.mem_get_u32/mem_set_u32/mem_get64/mem_set64` over the existing
+  `vec.data_addr_u32` + `ptr.load`/`ptr.store`), register-resident eviction state
+  with one writeback, cached pooled buffer handle/pooling flag, and per-field
+  owned-buffer flags (bit0 name, bit1 value) that skip `str.pin`/`str.unpin` for
+  owned strings and reconstruct views from their bytes buffers; decoder string
+  and encoder-stream parsers add single-byte and two-byte prefixed-integer fast
+  paths, unchecked byte loads, and cached state-slot access. The encoder stream
+  workload reaches 2.35x over nghttp3 (`qpack_decode_browser` 2.19x).
 - Huffman codec: 64-bit bit accumulators with batched output through
   `bytes.set_len` + unchecked 8-byte stores, 14-bit little-endian decode peek
   table (kind/bit-count/payload in each u32) with trie fallback, unchecked
@@ -71,9 +89,10 @@ Entries are generated from conventional commit subjects.
   uses a 12-bit Huffman peek table with trie fallback instead of the nibble FSA
   hot loop.
 - Benchmark (3×15 rounds, core 0): Stage 1 and Stage 2 pass 10/10 workloads
-  (fourth round: `qpack_decode_100` 1.77x, `qpack_encoder_stream` 1.88x,
-  `data_stream` 2.02x), with peak RSS 17.7 MiB vs nghttp3 17.8 MiB; callgrind Ir
-  deltas and remaining gaps are documented in `docs/BENCHMARKS.md`.
+  (fifth round: `qpack_decode_100` 2.21x, `qpack_encoder_stream` 2.35x,
+  `huffman_decode` and `qpack_decode_browser` 2.19x, `data_stream` 2.02x),
+  with peak RSS 17.7 MiB vs nghttp3 17.8 MiB; callgrind Ir deltas and remaining
+  gaps are documented in `docs/BENCHMARKS.md`.
 
 ## [0.1.0] - 2026-12-20
 
