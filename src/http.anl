@@ -321,38 +321,239 @@
     (drop ok1) (drop ok2)
     (return (const unit)))
 
+  (type struct hv_state
+    (field fl u64)
+    (field cl u64)
+    (field sc u64)
+    (field err u64)
+    (field keep bool))
+
+  (fn hv_err_state
+    (params (fl u64) (cl u64) (sc u64))
+    (ret hv_state)
+    (effects alloc)
+    (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+              (field err (call err_h3_message_error)) (field keep (const bool false)))))
+
+  (fn hv_pseudo_step
+    (params (st hv_state) (is_request bool) (name string) (value string))
+    (ret hv_state)
+    (effects alloc)
+    (let fl (get st fl))
+    (let cl (get st cl))
+    (let sc (get st sc))
+    (if (not (call hx_name_valid name))
+      (do
+        (return (call hv_err_state fl cl sc)))
+      (do))
+    (if (ne (band fl (const u64 1)) (const u64 0))
+      (do
+        (return (call hv_err_state fl cl sc)))
+      (do))
+    (if (call hx_eq_lit name ":method")
+      (do
+        (if (or (not is_request) (or (ne (band fl (const u64 2)) (const u64 0)) (eq (str.len value) (const u64 0))))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (set fl (bor fl (const u64 2)))
+        (if (call hx_eq_lit value "HEAD") (do (set fl (bor fl (const u64 2048)))) (do))
+        (if (call hx_eq_lit value "CONNECT") (do (set fl (bor fl (const u64 4096)))) (do))
+        (if (call hx_eq_lit value "OPTIONS") (do (set fl (bor fl (const u64 8192)))) (do))
+        (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+                  (field err (const u64 0)) (field keep (const bool true)))))
+      (do))
+    (if (call hx_eq_lit name ":scheme")
+      (do
+        (if (or (not is_request) (or (ne (band fl (const u64 4)) (const u64 0)) (eq (str.len value) (const u64 0))))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (set fl (bor fl (const u64 4)))
+        (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+                  (field err (const u64 0)) (field keep (const bool true)))))
+      (do))
+    (if (call hx_eq_lit name ":path")
+      (do
+        (if (or (not is_request) (or (ne (band fl (const u64 8)) (const u64 0)) (eq (str.len value) (const u64 0))))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (set fl (bor fl (const u64 8)))
+        (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+                  (field err (const u64 0)) (field keep (const bool true)))))
+      (do))
+    (if (call hx_eq_lit name ":authority")
+      (do
+        (if (or (not is_request) (or (ne (band fl (const u64 16)) (const u64 0)) (eq (str.len value) (const u64 0))))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (set fl (bor fl (const u64 16)))
+        (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+                  (field err (const u64 0)) (field keep (const bool true)))))
+      (do))
+    (if (call hx_eq_lit name ":status")
+      (do
+        (if (or is_request (ne (band fl (const u64 64)) (const u64 0)))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (let sv (call hx_parse_status value))
+        (if (or (lt sv (const i64 0)) (eq sv (const i64 101)))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (set fl (bor fl (const u64 64)))
+        (set sc (cast wrap u64 sv))
+        (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+                  (field err (const u64 0)) (field keep (const bool true)))))
+      (do))
+    (if (call hx_eq_lit name ":protocol")
+      (do
+        (if (or (not is_request) (ne (band fl (const u64 128)) (const u64 0)))
+          (do
+            (return (call hv_err_state fl cl sc)))
+          (do))
+        (set fl (bor fl (const u64 128)))
+        (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+                  (field err (const u64 0)) (field keep (const bool true)))))
+      (do))
+    (return (call hv_err_state fl cl sc)))
+
+  (fn hv_regular_step
+    (params (st hv_state) (is_request bool) (trailers bool) (name string) (value string))
+    (ret hv_state)
+    (effects alloc)
+    (let fl (get st fl))
+    (let cl (get st cl))
+    (let sc (get st sc))
+    (let err (const u64 0))
+    (let keep (const bool false))
+    (let nact (call hx_name_action name))
+    (if (eq nact (const u64 2))
+      (do
+        (set err (call err_h3_message_error)))
+      (do
+        (if (eq nact (const u64 0))
+          (do
+            (if (call hx_forbidden_field name)
+              (do
+                (set err (call err_h3_message_error)))
+              (do))
+            (if (and (eq err (const u64 0)) (call hx_eq_lit name "te"))
+              (do
+                (if (call hx_eq_lit value "trailers")
+                  (do
+                    (set keep (const bool true)))
+                  (do
+                    (set err (call err_h3_message_error)))))
+              (do))
+            (if (and (eq err (const u64 0)) (call hx_eq_lit name "host"))
+              (do
+                (if trailers
+                  (do)
+                  (do
+                    (if (not (call hx_authority_ok value))
+                      (do)
+                      (do
+                        (if (ne (band fl (const u64 32)) (const u64 0))
+                          (do
+                            (set err (call err_h3_message_error)))
+                          (do
+                            (set fl (bor fl (const u64 32)))
+                            (set keep (const bool true)))))))))
+              (do))
+            (if (and (eq err (const u64 0)) (call hx_eq_lit name "content-length"))
+              (do
+                (let dropit (const bool false))
+                (if trailers
+                  (do
+                    (set dropit (const bool true)))
+                  (do))
+                (if (and (not dropit) (and is_request (ne (band fl (const u64 4096)) (const u64 0))))
+                  (do
+                    (set dropit (const bool true)))
+                  (do))
+                (if (and (not dropit) (and (not is_request) (and (ge sc (const u64 100)) (lt sc (const u64 200)))))
+                  (do
+                    (set dropit (const bool true)))
+                  (do))
+                (if (not dropit)
+                  (do
+                    (if (and (not is_request) (eq sc (const u64 204)))
+                      (do
+                        (if (ne (band fl (const u64 256)) (const u64 0))
+                          (do
+                            (set err (call err_h3_message_error)))
+                          (do
+                            (if (not (call hx_eq_lit value "0"))
+                              (do
+                                (set err (call err_h3_message_error)))
+                              (do)))))
+                      (do
+                        (let pcl (call hx_parse_u64 value))
+                        (if (lt pcl (const i64 0))
+                          (do
+                            (set err (call err_h3_message_error)))
+                          (do
+                            (let clv (cast wrap u64 pcl))
+                            (if (ne (band fl (const u64 256)) (const u64 0))
+                              (do
+                                (if (ne cl clv)
+                                  (do
+                                    (set err (call err_h3_message_error)))
+                                  (do
+                                    (set keep (const bool true)))))
+                              (do
+                                (set cl clv)
+                                (set fl (bor fl (const u64 256)))
+                                (set keep (const bool true)))))))))
+                  (do)))
+              (do))
+            (if (and (eq err (const u64 0)) (not (call hx_eq_lit name "te")))
+              (do
+                (if (and (not (call hx_eq_lit name "host"))
+                         (and (not (call hx_eq_lit name "content-length"))
+                              (call hx_value_valid value)))
+                  (do
+                    (set fl (bor fl (const u64 1)))
+                    (set keep (const bool true)))
+                  (do)))
+              (do)))
+          (do))))
+    (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
+              (field err err) (field keep keep))))
+
   (fn http_validate_trailers
     (params (body string) (spans i64))
     (ret http_msg_info)
     (effects alloc)
-    (let st (vec.new_u32 (const u64 32)))
-    (let vok (call vec_ensure st (const u64 16)))
-    (drop vok)
-    (let zi (const u64 0))
-    (while (lt zi (const u64 16))
-      (do (let zok (vec.set_u32 st zi (const u32 0))) (drop zok) (set zi (add zi (const u64 1)))))
     (let hc (shr (vec.len_u32 spans) (const u64 2)))
     (let i (const u64 0))
     (let wr (const u64 0))
     (let err (const u64 0))
-    (while (lt i hc)
+    (while (and (eq err (const u64 0)) (lt i hc))
       (do
         (let off (shl i (const u64 2)))
         (let noff (cast wrap u64 (vec.get_u32 spans off (const u32 0))))
         (let nlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 1)) (const u32 0))))
         (let voff (cast wrap u64 (vec.get_u32 spans (add off (const u64 2)) (const u32 0))))
         (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
-        (let name (str.slice body noff nlen))
-        (let value (str.slice body voff vlen))
-        (if (eq nlen (const u64 0))
-          (do)
+        (if (ne nlen (const u64 0))
           (do
+            (let name (str.slice body noff nlen))
+            (let value (str.slice body voff vlen))
             (if (eq (str.byte_at name (const u64 0)) (const u8 58))
-              (do (set err (call err_h3_message_error)))
               (do
-                (let tact (call hv_step_regular st (const bool false) (const bool true) name value))
-                (if (eq tact (const u64 2)) (do (set err (call err_h3_message_error))) (do))
-                (if (and (eq err (const u64 0)) (eq tact (const u64 0)))
+                (set err (call err_h3_message_error)))
+              (do
+                (let base (make hv_state (field fl (const u64 0)) (field cl (const u64 0))
+                              (field sc (const u64 0)) (field err (const u64 0))
+                              (field keep (const bool false))))
+                (let ns (call hv_regular_step base (const bool false) (const bool true) name value))
+                (set err (get ns err))
+                (if (and (eq err (const u64 0)) (get ns keep))
                   (do
                     (if (ne wr i)
                       (do
@@ -363,13 +564,15 @@
                         (drop p1) (drop p2) (drop p3) (drop p4))
                       (do))
                     (set wr (add wr (const u64 1))))
-                  (do))))))
+                  (do)))))
+          (do))
         (set i (add i (const u64 1)))))
     (let sl (vec.set_len_u32 spans (shl wr (const u64 2))))
     (drop sl)
-    (vec.free_u32 st)
     (if (ne err (const u64 0))
-      (do (return (call hx_info_err))) (do))
+      (do
+        (return (call hx_info_err)))
+      (do))
     (return (make http_msg_info (field err (const u64 0))
               (field content_length (const u64 0)) (field has_content_length (const bool false))
               (field method_head (const bool false)) (field method_connect (const bool false))
@@ -382,16 +585,12 @@
     (ret http_msg_info)
     (effects alloc)
     (if trailers
-      (do (return (call http_validate_trailers body spans))) (do))
-    (let st (vec.new_u32 (const u64 32)))
-    (let vok (call vec_ensure st (const u64 16)))
-    (drop vok)
-    (let zi (const u64 0))
-    (while (lt zi (const u64 16))
       (do
-        (let zok (vec.set_u32 st zi (const u32 0)))
-        (drop zok)
-        (set zi (add zi (const u64 1)))))
+        (return (call http_validate_trailers body spans)))
+      (do))
+    (let fl (const u64 0))
+    (let cl (const u64 0))
+    (let sc (const u64 0))
     (let n (vec.len_u32 spans))
     (let hc (shr n (const u64 2)))
     (let i (const u64 0))
@@ -404,85 +603,126 @@
         (let nlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 1)) (const u32 0))))
         (let voff (cast wrap u64 (vec.get_u32 spans (add off (const u64 2)) (const u32 0))))
         (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
-        (let name (str.slice body noff nlen))
-        (let value (str.slice body voff vlen))
-        (let keep (const bool false))
-        (if (eq nlen (const u64 0))
-          (do)
+        (if (ne nlen (const u64 0))
           (do
+            (let name (str.slice body noff nlen))
+            (let value (str.slice body voff vlen))
             (if (eq (str.byte_at name (const u64 0)) (const u8 58))
               (do
-                (set err (call hv_step_pseudo st is_request name value))
-                (if (eq err (const u64 0)) (do (set keep (const bool true))) (do)))
+                (let base (make hv_state (field fl fl) (field cl cl)
+                              (field sc sc) (field err (const u64 0))
+                              (field keep (const bool false))))
+                (let ns (call hv_pseudo_step base is_request name value))
+                (set fl (get ns fl))
+                (set cl (get ns cl))
+                (set sc (get ns sc))
+                (set err (get ns err))
+                (if (and (eq err (const u64 0)) (get ns keep))
+                  (do
+                    (if (ne wr i)
+                      (do
+                        (let p1 (vec.set_u32 spans (shl wr (const u64 2)) (cast wrap u32 noff)))
+                        (let p2 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 1)) (cast wrap u32 nlen)))
+                        (let p3 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 2)) (cast wrap u32 voff)))
+                        (let p4 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 3)) (cast wrap u32 vlen)))
+                        (drop p1) (drop p2) (drop p3) (drop p4))
+                      (do))
+                    (set wr (add wr (const u64 1))))
+                  (do)))
               (do
-                (let act (call hv_step_regular st is_request (const bool false) name value))
-                (if (eq act (const u64 2)) (do (set err (call err_h3_message_error))) (do))
-                (if (and (eq err (const u64 0)) (eq act (const u64 0)))
-                  (do (set keep (const bool true))) (do))))))
-        (if (and (eq err (const u64 0)) keep)
-          (do
-            (if (ne wr i)
-              (do
-                (let p1 (vec.set_u32 spans (shl wr (const u64 2)) (cast wrap u32 noff)))
-                (let p2 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 1)) (cast wrap u32 nlen)))
-                (let p3 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 2)) (cast wrap u32 voff)))
-                (let p4 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 3)) (cast wrap u32 vlen)))
-                (drop p1) (drop p2) (drop p3) (drop p4))
-              (do))
-            (set wr (add wr (const u64 1))))
+                (let base2 (make hv_state (field fl fl) (field cl cl)
+                               (field sc sc) (field err (const u64 0))
+                               (field keep (const bool false))))
+                (let ns2 (call hv_regular_step base2 is_request (const bool false) name value))
+                (set fl (get ns2 fl))
+                (set cl (get ns2 cl))
+                (set sc (get ns2 sc))
+                (set err (get ns2 err))
+                (if (and (eq err (const u64 0)) (get ns2 keep))
+                  (do
+                    (if (ne wr i)
+                      (do
+                        (let p5 (vec.set_u32 spans (shl wr (const u64 2)) (cast wrap u32 noff)))
+                        (let p6 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 1)) (cast wrap u32 nlen)))
+                        (let p7 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 2)) (cast wrap u32 voff)))
+                        (let p8 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 3)) (cast wrap u32 vlen)))
+                        (drop p5) (drop p6) (drop p7) (drop p8))
+                      (do))
+                    (set wr (add wr (const u64 1))))
+                  (do)))))
           (do))
         (set i (add i (const u64 1)))))
     (let sl (vec.set_len_u32 spans (shl wr (const u64 2))))
     (drop sl)
     (if (ne err (const u64 0))
-      (do (vec.free_u32 st) (return (call hx_info_err))) (do))
-    (let method_connect (call hv_bool st (const u64 12)))
-    (let seen_authority (call hv_bool st (const u64 4)))
-    (let seen_scheme (call hv_bool st (const u64 2)))
-    (let seen_path (call hv_bool st (const u64 3)))
-    (let seen_protocol (call hv_bool st (const u64 7)))
+      (do
+        (return (call hx_info_err)))
+      (do))
+    (let method_connect (ne (band fl (const u64 4096)) (const u64 0)))
+    (let seen_authority (ne (band fl (const u64 16)) (const u64 0)))
+    (let seen_scheme (ne (band fl (const u64 4)) (const u64 0)))
+    (let seen_path (ne (band fl (const u64 8)) (const u64 0)))
+    (let seen_protocol (ne (band fl (const u64 128)) (const u64 0)))
+    (let err2 (const u64 0))
     (if is_request
       (do
         (if method_connect
           (do
             (if (or (not seen_authority) (or seen_scheme (and (not seen_protocol) seen_path)))
-              (do (set err (call err_h3_message_error))) (do)))
-          (do
-            (if (or (not (call hv_bool st (const u64 1)))
-                    (or (not seen_scheme) (not seen_path)))
-              (do (set err (call err_h3_message_error)))
               (do
-                (if (not (or seen_authority (call hv_bool st (const u64 5))))
-                  (do (set err (call err_h3_message_error))) (do)))))))
+                (set err2 (call err_h3_message_error)))
+              (do)))
+          (do
+            (if (or (eq (band fl (const u64 2)) (const u64 0)) (or (not seen_scheme) (not seen_path)))
+              (do
+                (set err2 (call err_h3_message_error)))
+              (do
+                (if (not (or seen_authority (ne (band fl (const u64 32)) (const u64 0))))
+                  (do
+                    (set err2 (call err_h3_message_error)))
+                  (do)))))))
       (do
-        (if (not (call hv_bool st (const u64 6)))
-          (do (set err (call err_h3_message_error))) (do))))
-    (let cl_val (call st_get64_http st))
-    (let has_cl (call hv_bool st (const u64 8)))
-    (let method_head (call hv_bool st (const u64 11)))
-    (let status_code (cast wrap u64 (vec.get_u32 st (const u64 14) (const u32 0))))
-    (if (and (eq err (const u64 0)) (and (eq status_code (const u64 204)) has_cl))
+        (if (eq (band fl (const u64 64)) (const u64 0))
+          (do
+            (set err2 (call err_h3_message_error)))
+          (do))))
+    (let has_cl (ne (band fl (const u64 256)) (const u64 0)))
+    (let method_head (ne (band fl (const u64 2048)) (const u64 0)))
+    (if (and (eq err2 (const u64 0)) (and (eq sc (const u64 204)) has_cl))
       (do
-        (if (ne cl_val (const u64 0))
-          (do (set err (call err_h3_message_error))) (do)))
+        (if (ne cl (const u64 0))
+          (do
+            (set err2 (call err_h3_message_error)))
+          (do)))
       (do))
-    (if (and (eq err (const u64 0)) (and is_request (and method_connect (and seen_protocol (not seen_authority)))))
-      (do (set err (call err_h3_message_error))) (do))
-    (vec.free_u32 st)
-    (if (ne err (const u64 0))
-      (do (return (call hx_info_err))) (do))
-    (let informational (and (not is_request)
-                          (and (ge status_code (const u64 100)) (lt status_code (const u64 200)))))
-    (let no_body (if is_request
-                   (const bool false)
-                   (if informational (const bool true)
-                     (or method_head (or (eq status_code (const u64 204)) (eq status_code (const u64 304)))))))
-    (if (and (not is_request)
-             (and method_connect (and (ge status_code (const u64 200)) (lt status_code (const u64 300)))))
-      (do (set no_body (const bool false))) (do))
+    (if (and (eq err2 (const u64 0)) (and is_request (and method_connect (and seen_protocol (not seen_authority)))))
+      (do
+        (set err2 (call err_h3_message_error)))
+      (do))
+    (if (ne err2 (const u64 0))
+      (do
+        (return (call hx_info_err)))
+      (do))
+    (let informational (and (not is_request) (and (ge sc (const u64 100)) (lt sc (const u64 200)))))
+    (let no_body (const bool false))
+    (if is_request
+      (do)
+      (do
+        (if informational
+          (do
+            (set no_body (const bool true)))
+          (do
+            (if (or method_head (or (eq sc (const u64 204)) (eq sc (const u64 304))))
+              (do
+                (set no_body (const bool true)))
+              (do))))))
+    (if (and (not is_request) (and method_connect (and (ge sc (const u64 200)) (lt sc (const u64 300)))))
+      (do
+        (set no_body (const bool false)))
+      (do))
     (return (make http_msg_info (field err (const u64 0))
-              (field content_length cl_val) (field has_content_length has_cl)
+              (field content_length cl) (field has_content_length has_cl)
               (field method_head method_head) (field method_connect method_connect)
-              (field status_code status_code) (field informational informational)
+              (field status_code sc) (field informational informational)
               (field no_body no_body))))
 )
