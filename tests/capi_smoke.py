@@ -40,6 +40,15 @@ class Recv(ctypes.Structure):
                 ("stream_id", ctypes.c_uint64)]
 
 
+class WriteRes(ctypes.Structure):
+    _fields_ = [("status", ctypes.c_int64),
+                ("stream_id", ctypes.c_uint64),
+                ("data", u8p),
+                ("len", ctypes.c_uint64),
+                ("fin", ctypes.c_uint64),
+                ("user_data", ctypes.c_uint64)]
+
+
 class Header(ctypes.Structure):
     _fields_ = [("name", u8p), ("name_len", ctypes.c_size_t),
                 ("value", u8p), ("value_len", ctypes.c_size_t)]
@@ -307,6 +316,111 @@ class Capi:
             fn = getattr(L, "anhttp3_conn_" + nm)
             fn.restype = ctypes.c_int64
             fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t]
+
+        # Outbound lifecycle, push, extensions and datagrams.
+        L.anhttp3_conn_set_lifecycle_events.restype = ctypes.c_int64
+        L.anhttp3_conn_set_lifecycle_events.argtypes = [
+            ctypes.c_int64, ctypes.c_bool]
+        for nm in ("state", "local_setting", "remote_setting",
+                   "stream_write_offset", "stream_ack_offset",
+                   "stream_queued_len", "bidi_stream_count",
+                   "goaway_id", "get_stream_user_data",
+                   "push_stream_id", "push_state"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = ([ctypes.c_int64, ctypes.c_uint64]
+                           if nm not in ("state", "bidi_stream_count",
+                                         "goaway_id") else [ctypes.c_int64])
+        for nm in ("is_ready", "is_closed", "is_stream_flushed",
+                   "is_stream_writable", "is_drained",
+                   "shutdown_started"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_bool
+            fn.argtypes = ([ctypes.c_int64, ctypes.c_uint64]
+                           if nm in ("is_stream_flushed",
+                                     "is_stream_writable")
+                           else [ctypes.c_int64])
+        for nm in ("close",):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        L.anhttp3_conn_set_local_setting.restype = ctypes.c_int64
+        L.anhttp3_conn_set_local_setting.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64]
+        for nm in ("submit_request",):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64,
+                           ctypes.POINTER(Header), ctypes.c_size_t,
+                           ctypes.c_bool, ctypes.c_uint64]
+        for nm in ("submit_response",):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64,
+                           ctypes.POINTER(Header), ctypes.c_size_t,
+                           ctypes.c_bool]
+        for nm in ("submit_info", "submit_trailers"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64,
+                           ctypes.POINTER(Header), ctypes.c_size_t]
+        L.anhttp3_conn_submit_data.restype = ctypes.c_int64
+        L.anhttp3_conn_submit_data.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t,
+            ctypes.c_bool]
+        L.anhttp3_conn_end_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_end_stream.argtypes = [ctypes.c_int64,
+                                              ctypes.c_uint64]
+        L.anhttp3_conn_writev_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_writev_stream.argtypes = [
+            ctypes.c_int64, ctypes.POINTER(WriteRes)]
+        for nm in ("add_write_offset", "add_ack_offset",
+                   "update_ack_offset", "set_stream_user_data",
+                   "close_stream"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64]
+        for nm in ("unblock_stream", "shutdown_stream_read",
+                   "bind_control_stream"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        for nm in ("block_stream", "shutdown_stream_write"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = None
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        L.anhttp3_conn_bind_qpack_streams.restype = ctypes.c_int64
+        L.anhttp3_conn_bind_qpack_streams.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64]
+        L.anhttp3_conn_emit_control.restype = ctypes.c_int64
+        L.anhttp3_conn_emit_control.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, szp]
+        for nm in ("submit_shutdown_notice", "shutdown"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64]
+        L.anhttp3_conn_submit_push_promise.restype = ctypes.c_int64
+        L.anhttp3_conn_submit_push_promise.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64,
+            ctypes.POINTER(Header), ctypes.c_size_t]
+        for nm in ("cancel_push", "submit_max_push_id"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        L.anhttp3_conn_submit_origin.restype = ctypes.c_int64
+        L.anhttp3_conn_submit_origin.argtypes = [
+            ctypes.c_int64, ctypes.POINTER(Header), ctypes.c_size_t]
+        L.anhttp3_conn_submit_priority_update.restype = ctypes.c_int64
+        L.anhttp3_conn_submit_priority_update.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.c_bool, u8p,
+            ctypes.c_size_t]
+        L.anhttp3_conn_send_datagram.restype = ctypes.c_int64
+        L.anhttp3_conn_send_datagram.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t,
+            u8p, ctypes.c_size_t, szp]
+        L.anhttp3_conn_recv_datagram.restype = ctypes.c_int64
+        L.anhttp3_conn_recv_datagram.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, u8p]
 
     @staticmethod
     def _ptr(data):
@@ -625,6 +739,74 @@ class Capi:
         return [(self.conn_event_header(conn, idx, j, False)[1],
                  self.conn_event_header(conn, idx, j, True)[1])
                 for j in range(hc)]
+
+    def header_array(self, fields):
+        arr = (Header * len(fields))()
+        refs = []
+        for i, (nm, val) in enumerate(fields):
+            nb = ctypes.create_string_buffer(nm, len(nm)) if nm else None
+            vb = ctypes.create_string_buffer(val, len(val)) if val else None
+            refs.extend([nb, vb])
+            arr[i].name = ctypes.cast(nb, u8p) if nb else None
+            arr[i].name_len = len(nm)
+            arr[i].value = ctypes.cast(vb, u8p) if vb else None
+            arr[i].value_len = len(val)
+        return arr, refs
+
+    def conn_writev(self, conn):
+        wr = WriteRes()
+        rc = self.lib.anhttp3_conn_writev_stream(conn, ctypes.byref(wr))
+        assert rc == OK, rc
+        data = ctypes.string_at(wr.data, wr.len) if wr.len else b""
+        return wr, data
+
+    def conn_pump(self, src, dst):
+        out = []
+        for _ in range(128):
+            wr, data = self.conn_writev(src)
+            if wr.status != 0:
+                break
+            if data or wr.fin:
+                r = self.conn_recv(dst, wr.stream_id, data, wr.fin == 1)
+                out.append((wr.stream_id, wr.fin, data, r))
+            assert self.lib.anhttp3_conn_add_write_offset(
+                src, wr.stream_id, wr.len) == 0
+        return out
+
+    def conn_events(self, conn):
+        out = []
+        for i in range(self.lib.anhttp3_conn_event_count(conn)):
+            out.append((self.lib.anhttp3_conn_event_type(conn, i),
+                        self.lib.anhttp3_conn_event_stream_id(conn, i),
+                        self.lib.anhttp3_conn_event_flags(conn, i),
+                        self.lib.anhttp3_conn_event_id(conn, i),
+                        self.conn_event_data(conn, i)[1]))
+        return out
+
+    def conn_clear_events(self, conn):
+        while self.lib.anhttp3_conn_event_count(conn) > 0:
+            self.lib.anhttp3_conn_event_pop(conn)
+
+    def conn_pair(self, cli_settings=(), srv_settings=()):
+        cli = self.conn_new(0, 4096, 10)
+        srv = self.conn_new(1, 4096, 10)
+        assert cli > 0 and srv > 0
+        assert self.lib.anhttp3_conn_set_lifecycle_events(cli, True) == 0
+        assert self.lib.anhttp3_conn_set_lifecycle_events(srv, True) == 0
+        for sid, val in cli_settings:
+            assert self.lib.anhttp3_conn_set_local_setting(cli, sid, val) == 0
+        for sid, val in srv_settings:
+            assert self.lib.anhttp3_conn_set_local_setting(srv, sid, val) == 0
+        assert self.lib.anhttp3_conn_bind_control_stream(cli, 2) == 0
+        assert self.lib.anhttp3_conn_bind_control_stream(srv, 3) == 0
+        a = self.conn_pump(cli, srv)
+        b = self.conn_pump(srv, cli)
+        assert a and b
+        for _, _, _, r in a + b:
+            assert r.status == 0, (r.status, r.err)
+        self.conn_clear_events(cli)
+        self.conn_clear_events(srv)
+        return cli, srv
 
     def error_name(self, code):
         n = ctypes.c_size_t(0)
@@ -1761,6 +1943,248 @@ def test_encoder_parity(c):
           (checked, len(scripts)))
 
 
+def test_conn_lifecycle(c):
+    # Extended local SETTINGS and setters without breaking legacy output.
+    pend = c.conn_new(0, 4096, 10)
+    assert c.lib.anhttp3_conn_set_local_setting(pend, 8, 1) == 0
+    assert c.lib.anhttp3_conn_set_local_setting(pend, 51, 1) == 0
+    assert c.lib.anhttp3_conn_set_local_setting(pend, 0x21, 7) == 0
+    assert c.lib.anhttp3_conn_set_local_setting(pend, 8, 2) == 265
+    assert c.lib.anhttp3_conn_local_setting(pend, 8) == 1
+    assert c.lib.anhttp3_conn_local_setting(pend, 51) == 1
+    assert c.lib.anhttp3_conn_remote_setting(pend, 8) == 0
+    _, settings, _ = c.copy_out(c.lib.anhttp3_conn_emit_settings, [pend])
+    assert b"\x08\x01\x33\x01\x21\x07" in settings, settings.hex()
+    c.lib.anhttp3_conn_free(pend)
+
+    # Unbound control frame drain: size query must not consume state.
+    u = c.conn_new(0, 4096, 10)
+    assert c.lib.anhttp3_conn_submit_shutdown_notice(u) == 0
+    rc, data, n = c.copy_out(c.lib.anhttp3_conn_emit_control, [u])
+    assert rc == OK and len(data) == n and data[:1] == b"\x07"
+    rc, data2, n2 = c.copy_out(c.lib.anhttp3_conn_emit_control, [u])
+    assert rc == OK and data2 == b""
+    c.lib.anhttp3_conn_free(u)
+
+    # Client request -> server 1xx/200/trailers; offsets, ack, flow and user data.
+    cli, srv = c.conn_pair()
+    assert c.lib.anhttp3_conn_state(cli) == 1  # ready
+    req = c.header_array([(b":method", b"POST"), (b":scheme", b"https"),
+                          (b":path", b"/up"), (b":authority", b"example.com"),
+                          (b"content-length", b"5")])
+    assert c.lib.anhttp3_conn_submit_request(
+        cli, 0, req[0], len(req[0]), True, 0xA1) == 0
+    assert c.lib.anhttp3_conn_is_stream_writable(cli, 0)
+    assert c.lib.anhttp3_conn_set_stream_user_data(cli, 0, 0xB2) == 0
+    assert c.lib.anhttp3_conn_get_stream_user_data(cli, 0) == 0xB2
+    wr, frame = c.conn_writev(cli)
+    assert wr.status == 0 and wr.stream_id == 0 and wr.user_data == 0xB2
+    assert not wr.fin and len(frame) > 0 and frame[0] == 1
+    assert c.lib.anhttp3_conn_add_write_offset(cli, 0, 3) == 0
+    assert c.lib.anhttp3_conn_stream_write_offset(cli, 0) == 3
+    assert c.lib.anhttp3_conn_add_ack_offset(cli, 0, 3) == 0
+    assert c.lib.anhttp3_conn_stream_ack_offset(cli, 0) == 3
+    assert c.lib.anhttp3_conn_update_ack_offset(cli, 0, 2) == -1
+    assert c.lib.anhttp3_conn_update_ack_offset(cli, 0, 3) == 0
+    assert not c.lib.anhttp3_conn_is_stream_flushed(cli, 0)
+    wr2, rest = c.conn_writev(cli)
+    assert wr2.stream_id == 0 and rest == frame[3:]
+    assert c.lib.anhttp3_conn_add_write_offset(cli, 0, len(rest)) == 0
+    assert c.lib.anhttp3_conn_is_stream_flushed(cli, 0)
+    c.lib.anhttp3_conn_block_stream(cli, 0)
+    assert not c.lib.anhttp3_conn_is_stream_writable(cli, 0)
+    assert c.lib.anhttp3_conn_unblock_stream(cli, 0) == 0
+    assert c.conn_recv(srv, 0, frame[:3], False).status == 0
+    assert c.conn_recv(srv, 0, rest, False).status == 0
+    assert c.lib.anhttp3_conn_submit_data(cli, 0, b"he", 2, False) == 0
+    assert c.lib.anhttp3_conn_submit_data(cli, 0, b"llo", 3, True) == 0
+    pumped = c.conn_pump(cli, srv)
+    assert all(r.status == 0 for _, _, _, r in pumped)
+    sev = c.conn_events(srv)
+    assert any(e[0] == 1 and e[1] == 0 for e in sev), sev
+    c.conn_clear_events(srv)
+    info = c.header_array([(b":status", b"103")])
+    resp = c.header_array([(b":status", b"200")])
+    trl = c.header_array([(b"x-trailer", b"done")])
+    assert c.lib.anhttp3_conn_submit_info(srv, 0, info[0], 1) == 0
+    assert c.lib.anhttp3_conn_submit_response(srv, 0, resp[0], 1, True) == 0
+    assert c.lib.anhttp3_conn_submit_data(srv, 0, b"world", 5, False) == 0
+    assert c.lib.anhttp3_conn_submit_trailers(srv, 0, trl[0], 1) == 0
+    pumped = c.conn_pump(srv, cli)
+    assert all(r.status == 0 for _, _, _, r in pumped), pumped
+    cev = c.conn_events(cli)
+    types = [e[0] for e in cev]
+    assert types[:4] == [1, 1, 2, 1], cev
+    assert cev[0][2] & 8 and cev[1][2] & 0 == 0  # informational flag
+    assert cev[1][4].find(b":status200") >= 0
+    assert cev[2][4] == b"world"
+    assert cev[3][2] & 1  # trailers
+    assert 9 in types and 10 in types  # end_stream + stream_closed
+    c.conn_clear_events(cli)
+    assert c.lib.anhttp3_conn_bidi_stream_count(srv) == 0
+
+    # Graceful shutdown: queued GOAWAY must be flushed before drained.
+    assert c.lib.anhttp3_conn_shutdown(srv) == 0
+    assert c.lib.anhttp3_conn_shutdown_started(srv)
+    assert not c.lib.anhttp3_conn_is_drained(srv)
+    assert c.lib.anhttp3_conn_submit_request(
+        cli, 4, c.header_array([(b":method", b"GET"),
+                                (b":scheme", b"https"),
+                                (b":path", b"/"),
+                                (b":authority", b"example.com")])[0], 4,
+        False, 0) == 0
+    c.conn_pump(srv, cli)
+    assert c.lib.anhttp3_conn_is_drained(srv)
+    c.lib.anhttp3_conn_close(srv, 256)
+    assert c.lib.anhttp3_conn_is_closed(srv)
+    c.lib.anhttp3_conn_free(cli)
+    c.lib.anhttp3_conn_free(srv)
+
+    # Push promise/stream lifecycle and CANCEL_PUSH.
+    cli, srv = c.conn_pair()
+    assert c.lib.anhttp3_conn_submit_max_push_id(cli, 4) == 0
+    c.conn_pump(cli, srv)
+    assert any(e[0] == 5 for e in c.conn_events(srv))
+    c.conn_clear_events(srv)
+    req = c.header_array([(b":method", b"GET"), (b":scheme", b"https"),
+                          (b":path", b"/"), (b":authority", b"example.com")])
+    assert c.lib.anhttp3_conn_submit_request(cli, 0, req[0], 4, False, 0) == 0
+    c.conn_pump(cli, srv)
+    c.conn_clear_events(srv)
+    push_h = c.header_array([(b":method", b"GET"), (b":scheme", b"https"),
+                             (b":path", b"/pushed"), (b":authority", b"example.com")])
+    assert c.lib.anhttp3_conn_submit_push_promise(srv, 0, 0, push_h[0], 4) == 0
+    psid = c.lib.anhttp3_conn_push_stream_id(srv, 0)
+    assert psid > 0 and c.lib.anhttp3_conn_push_state(srv, 0) == 0
+    c.conn_pump(srv, cli)
+    assert any(e[0] == 7 and e[3] == 0 for e in c.conn_events(cli))
+    c.conn_clear_events(cli)
+    assert c.lib.anhttp3_conn_push_stream_id(cli, 0) == psid
+    presp = c.header_array([(b":status", b"200")])
+    assert c.lib.anhttp3_conn_submit_response(srv, psid, presp[0], 1, True) == 0
+    assert c.lib.anhttp3_conn_submit_data(srv, psid, b"pushed", 6, True) == 0
+    c.conn_pump(srv, cli)
+    pev = c.conn_events(cli)
+    assert any(e[0] == 1 and e[1] == psid for e in pev), pev
+    assert any(e[0] == 2 and e[1] == psid and e[4] == b"pushed" for e in pev)
+    assert any(e[0] == 9 and e[1] == psid for e in pev)
+    assert c.lib.anhttp3_conn_push_state(cli, 0) == 2
+    c.conn_clear_events(cli)
+    # second promise cancelled by client
+    assert c.lib.anhttp3_conn_submit_push_promise(srv, 0, 1, push_h[0], 4) == 0
+    c.conn_pump(srv, cli)
+    c.conn_clear_events(cli)
+    assert c.lib.anhttp3_conn_cancel_push(cli, 1) == 0
+    assert c.lib.anhttp3_conn_push_state(cli, 1) == 3
+    c.conn_pump(cli, srv)
+    assert any(e[0] == 6 and e[3] == 1 for e in c.conn_events(srv))
+    assert c.lib.anhttp3_conn_push_state(srv, 1) == 3
+    c.lib.anhttp3_conn_free(cli)
+    c.lib.anhttp3_conn_free(srv)
+
+    # ORIGIN and PRIORITY_UPDATE control frames.
+    cli, srv = c.conn_pair()
+    origins = c.header_array([(b"https://example.com", b""),
+                              (b"https://cdn.example.com", b"")])
+    assert c.lib.anhttp3_conn_submit_origin(srv, origins[0], 2) == 0
+    c.conn_pump(srv, cli)
+    oev = c.conn_events(cli)
+    assert any(e[0] == 12 and e[3] == 2 and b"cdn.example.com" in e[4]
+               for e in oev), oev
+    c.conn_clear_events(cli)
+    pfield = b"u=1, i"
+    assert c.lib.anhttp3_conn_submit_priority_update(
+        cli, 0, False, ctypes.c_char_p(pfield), len(pfield)) == 0
+    assert c.lib.anhttp3_conn_submit_priority_update(
+        cli, 0, True, ctypes.c_char_p(b"u=3"), 3) == 0
+    assert c.lib.anhttp3_conn_submit_priority_update(
+        cli, 0, False, ctypes.c_char_p(b"u=1,"), 4) == -1
+    c.conn_pump(cli, srv)
+    pev = c.conn_events(srv)
+    assert any(e[0] == 13 and e[2] == 0 and e[4] == b"u=1, i" for e in pev)
+    assert any(e[0] == 13 and e[2] == 1 and e[4] == b"u=3" for e in pev)
+    c.lib.anhttp3_conn_free(cli)
+    c.lib.anhttp3_conn_free(srv)
+
+    # H3_DATAGRAM send/receive with Quarter Stream ID context.
+    cli, srv = c.conn_pair([(51, 1)], [(51, 1)])
+    assert c.lib.anhttp3_conn_remote_setting(cli, 51) == 1
+    out = ctypes.create_string_buffer(64)
+    n = ctypes.c_size_t(0)
+    rc = c.lib.anhttp3_conn_send_datagram(
+        cli, 4, ctypes.c_char_p(b"ping"), 4, ctypes.cast(out, u8p), 64,
+        ctypes.byref(n))
+    assert rc == OK and n.value == 7 and out.raw[:7] == b"\x30\x05\x01ping"
+    dres = Recv()
+    buf = ctypes.create_string_buffer(out.raw[:n.value], n.value)
+    assert c.lib.anhttp3_conn_recv_datagram(
+        srv, ctypes.cast(buf, u8p), n.value,
+        ctypes.cast(ctypes.byref(dres), u8p)) == OK
+    assert dres.status == 0 and dres.stream_id == 4, dres.stream_id
+    dev = c.conn_events(srv)
+    assert any(e[0] == 11 and e[1] == 4 and e[3] == 1 and e[4] == b"ping"
+               for e in dev), dev
+    c.conn_clear_events(srv)
+    assert c.lib.anhttp3_conn_send_datagram(
+        cli, 1, ctypes.c_char_p(b"x"), 1, ctypes.cast(out, u8p), 64,
+        ctypes.byref(n)) == 264
+    # unnegotiated datagram is rejected on receive
+    cli2, srv2 = c.conn_pair()
+    bad = ctypes.create_string_buffer(b"\x30\x05\x00ping", 7)
+    assert c.lib.anhttp3_conn_recv_datagram(
+        srv2, ctypes.cast(bad, u8p), 7,
+        ctypes.cast(ctypes.byref(dres), u8p)) == OK
+    assert dres.status == 1 and dres.err == 261
+    c.lib.anhttp3_conn_free(cli2)
+    c.lib.anhttp3_conn_free(srv2)
+    c.lib.anhttp3_conn_free(cli)
+    c.lib.anhttp3_conn_free(srv)
+
+    # Extended CONNECT gated by peer SETTINGS=ENABLE_CONNECT_PROTOCOL.
+    cli, srv = c.conn_pair([], [(8, 1)])
+    assert c.lib.anhttp3_conn_remote_setting(cli, 8) == 1
+    ext = c.header_array([(b":method", b"CONNECT"), (b":scheme", b"https"),
+                          (b":path", b"/wt"), (b":authority", b"example.com"),
+                          (b":protocol", b"websocket")])
+    assert c.lib.anhttp3_conn_submit_request(cli, 0, ext[0], 5, True, 0) == 0
+    c.conn_pump(cli, srv)
+    assert any(e[0] == 1 and b":protocolwebsocket" in e[4]
+               for e in c.conn_events(srv))
+    c.conn_clear_events(srv)
+    # 2xx extended CONNECT becomes a tunnel: DATA is allowed.
+    rsp = c.header_array([(b":status", b"200")])
+    assert c.lib.anhttp3_conn_submit_response(srv, 0, rsp[0], 1, True) == 0
+    assert c.lib.anhttp3_conn_submit_data(srv, 0, b"tunnel", 6, True) == 0
+    c.conn_pump(srv, cli)
+    assert any(e[0] == 2 and e[4] == b"tunnel" for e in c.conn_events(cli))
+    c.lib.anhttp3_conn_free(cli)
+    c.lib.anhttp3_conn_free(srv)
+    cli, srv = c.conn_pair()
+    ext2 = c.header_array([(b":method", b"CONNECT"), (b":scheme", b"https"),
+                           (b":path", b"/wt"), (b":authority", b"example.com"),
+                           (b":protocol", b"websocket")])
+    assert c.lib.anhttp3_conn_submit_request(cli, 0, ext2[0], 5, False, 0) == 270
+    c.lib.anhttp3_conn_free(cli)
+    c.lib.anhttp3_conn_free(srv)
+    # Push errors: promise before MAX_PUSH_ID and unpromised push stream.
+    cli0, srv0 = c.conn_pair()
+    rq = c.header_array([(b":method", b"GET"), (b":scheme", b"https"),
+                         (b":path", b"/"), (b":authority", b"example.com")])
+    assert c.lib.anhttp3_conn_submit_request(cli0, 0, rq[0], 4, False, 0) == 0
+    c.conn_pump(cli0, srv0)
+    ph = c.header_array([(b":method", b"GET"), (b":scheme", b"https"),
+                         (b":path", b"/p"), (b":authority", b"example.com")])
+    assert c.lib.anhttp3_conn_submit_push_promise(srv0, 0, 0, ph[0], 4) == 264
+    c.lib.anhttp3_conn_free(cli0)
+    c.lib.anhttp3_conn_free(srv0)
+    cli1, srv1 = c.conn_pair()
+    bad = c.conn_recv(cli1, 7, b"\x01\x05", False)
+    assert bad.status == 1 and bad.err == 264, (bad.status, bad.err)
+    c.lib.anhttp3_conn_free(cli1)
+    c.lib.anhttp3_conn_free(srv1)
+    print("capi_smoke: conn lifecycle/push/extension/datagram ok")
+
+
 def main():
     add_qresult_rows_one(Capi)
     c = Capi(LIB)
@@ -1772,6 +2196,7 @@ def main():
     test_conn(c)
     test_conn_blocked_and_encoder_stream(c)
     test_conn_internal_qpack_encoder(c)
+    test_conn_lifecycle(c)
     test_qpack_corpus_parity(c)
     test_conn_corpus_parity(c)
     test_encoder_parity(c)

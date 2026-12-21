@@ -256,6 +256,69 @@ int main(void) {
           "conn internal direct decoder stream");
     anhttp3_conn_free(ienc2);
 
+    /* Outbound submission, zero-copy writev borrow, offsets and datagram. */
+    CHECK(ANHTTP3_FRAME_PRIORITY_UPDATE == 984832 &&
+              ANHTTP3_FRAME_PRIORITY_UPDATE_PUSH == 984833 &&
+              ANHTTP3_FRAME_DATAGRAM == 48 &&
+              ANHTTP3_EVENT_DATAGRAM == 11 &&
+              ANHTTP3_EVENT_CONN_READY == 15,
+          "extension constants");
+    int64_t oc = anhttp3_conn_new(ANHTTP3_ROLE_CLIENT, 4096, 10,
+                                  UINT64_C(0xffffffffffffffff));
+    CHECK(oc > 0 && anhttp3_conn_set_lifecycle_events(oc, true) == 0 &&
+              anhttp3_conn_state(oc) == ANHTTP3_CONN_INIT &&
+              anhttp3_conn_set_local_setting(oc, 51, 1) == 0 &&
+              anhttp3_conn_local_setting(oc, 51) == 1,
+          "conn lifecycle settings");
+    static const uint8_t nm[] = ":method";
+    static const uint8_t nv[] = "GET";
+    static const uint8_t sn[] = ":scheme";
+    static const uint8_t sv[] = "https";
+    static const uint8_t pn[] = ":path";
+    static const uint8_t pv[] = "/";
+    static const uint8_t an[] = ":authority";
+    static const uint8_t av[] = "example.com";
+    anhttp3_header req[4] = {
+        {nm, sizeof(nm) - 1, nv, sizeof(nv) - 1},
+        {sn, sizeof(sn) - 1, sv, sizeof(sv) - 1},
+        {pn, sizeof(pn) - 1, pv, sizeof(pv) - 1},
+        {an, sizeof(an) - 1, av, sizeof(av) - 1},
+    };
+    CHECK(anhttp3_conn_submit_request(oc, 0, req, 4, true,
+                                      UINT64_C(0xA1)) == 0 &&
+              anhttp3_conn_is_stream_writable(oc, 0) &&
+              anhttp3_conn_set_stream_user_data(oc, 0, 0xB2) == 0 &&
+              anhttp3_conn_get_stream_user_data(oc, 0) == 0xB2,
+          "conn submit request");
+    anhttp3_write_result wr;
+    CHECK(anhttp3_conn_writev_stream(oc, &wr) == ANHTTP3_OK &&
+              wr.status == 0 && wr.stream_id == 0 && wr.user_data == 0xB2 &&
+              wr.data != NULL && wr.len > 0 && wr.data[0] == 1,
+          "conn writev borrow");
+    CHECK(anhttp3_conn_add_write_offset(oc, 0, wr.len) == 0 &&
+              anhttp3_conn_stream_write_offset(oc, 0) == wr.len &&
+              anhttp3_conn_is_stream_flushed(oc, 0) &&
+              anhttp3_conn_add_ack_offset(oc, 0, wr.len) == 0 &&
+              anhttp3_conn_stream_ack_offset(oc, 0) == wr.len &&
+              anhttp3_conn_update_ack_offset(oc, 0, 0) == -1,
+          "conn offsets");
+    uint8_t dg[32];
+    CHECK(anhttp3_conn_send_datagram(oc, 0, (const uint8_t *)"x", 1, dg,
+                                     sizeof(dg), &n) ==
+              ANHTTP3_H3_FRAME_UNEXPECTED,
+          "datagram requires peer setting");
+    CHECK(anhttp3_conn_submit_shutdown_notice(oc) == 0 &&
+              anhttp3_conn_submit_shutdown_notice(oc) == 0,
+          "shutdown notice");
+    CHECK(anhttp3_conn_shutdown(oc) == 0 &&
+              anhttp3_conn_shutdown_started(oc) &&
+              anhttp3_conn_state(oc) == ANHTTP3_CONN_CLOSING,
+          "conn shutdown");
+    CHECK(anhttp3_conn_close(oc, ANHTTP3_H3_NO_ERROR) == 0 &&
+              anhttp3_conn_is_closed(oc),
+          "conn close");
+    anhttp3_conn_free(oc);
+
     printf("capi_c_smoke: %d checks PASS\n", checks);
     return 0;
 }

@@ -33,6 +33,7 @@ check:
 	$(ANLANGC) check tests/conn_test.anl
 	$(ANLANGC) check tests/ctest.anl
 	$(ANLANGC) check tests/qtest.anl
+	$(ANLANGC) check tests/lifecycle_test.anl
 	$(ANLANGC) check tests/bench/bench_anhttp3.anl
 
 build: prepare
@@ -43,6 +44,7 @@ build: prepare
 	$(ANLANGC) build --cpu $(CPU) tests/conn_test.anl -o $(BUILD)/conn_test
 	$(ANLANGC) build --cpu $(CPU) tests/ctest.anl -o $(BUILD)/ctest
 	$(ANLANGC) build --cpu $(CPU) tests/qtest.anl -o $(BUILD)/qtest
+	$(ANLANGC) build --cpu $(CPU) tests/lifecycle_test.anl -o $(BUILD)/lifecycle_test
 
 lib: $(BUILD)/libanhttp3.so
 
