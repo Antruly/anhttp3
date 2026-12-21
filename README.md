@@ -236,28 +236,27 @@ median ns per operation (min in parentheses in the full report). Ratio is
 
 | Workload | nghttp3 native | anhttp3 native | Ratio | Stage 1 (≥1.20×) | Stage 2 (≥1.30×) |
 | --- | ---: | ---: | ---: | --- | --- |
-| qpack_decode_browser | 2504.8 ns | 1141.3 ns | 2.19× | pass | pass |
-| qpack_decode_100 | 28925.3 ns | 13093.8 ns | 2.21× | pass | pass |
-| qpack_encode_browser | 1315.4 ns | 483.3 ns | 2.72× | pass | pass |
-| qpack_encode_100 | 17823.4 ns | 5256.6 ns | 3.39× | pass | pass |
-| huffman_decode | 22727.0 ns | 10393.6 ns | 2.19× | pass | pass |
-| qpack_blocked_stream | 978.7 ns | 389.6 ns | 2.51× | pass | pass |
-| qpack_encoder_stream | 11155.1 ns | 4740.0 ns | 2.35× | pass | pass |
-| frame_parse_stream | 13595.7 ns | 3860.9 ns | 3.52× | pass | pass |
-| request_stream | 1188.2 ns | 352.5 ns | 3.37× | pass | pass |
-| data_stream | 12770.2 ns | 6321.2 ns | 2.02× | pass | pass |
+| qpack_decode_browser | 2181.5 ns | 933.2 ns | 2.34× | pass | pass |
+| qpack_decode_100 | 24744.3 ns | 10121.5 ns | 2.44× | pass | pass |
+| qpack_encode_browser | 1133.7 ns | 415.3 ns | 2.73× | pass | pass |
+| qpack_encode_100 | 15498.1 ns | 4328.2 ns | 3.58× | pass | pass |
+| huffman_decode | 19438.7 ns | 8131.5 ns | 2.39× | pass | pass |
+| qpack_blocked_stream | 865.3 ns | 339.3 ns | 2.55× | pass | pass |
+| qpack_encoder_stream | 9698.7 ns | 3649.4 ns | 2.66× | pass | pass |
+| frame_parse_stream | 11865.4 ns | 3492.4 ns | 3.40× | pass | pass |
+| request_stream | 1026.8 ns | 215.9 ns | 4.76× | pass | pass |
+| data_stream | 11144.5 ns | 4483.2 ns | 2.49× | pass | pass |
 
-Stage 1: 10/10 workloads pass; Stage 2: 10/10 pass. Fifth round: the two
-weakest workloads now exceed 2.0× (`qpack_decode_100` 2.21×,
-`qpack_encoder_stream` 2.35×), `huffman_decode` and `qpack_decode_browser`
-are 2.19×, and `data_stream` remains 2.02×. Peak RSS: nghttp3 17.8 MiB,
-anhttp3 17.7 MiB (down from 19.1 MiB in round 3 and 37.1 MiB in round 2 by
-reusing stream/decode/encode buffers and compacting decoder state; the 16 MiB
-`data_stream` frame is present in both harnesses). `valk` could not be built
-from the source-only snapshot and full clones timed out in this environment, so
-no valk numbers are claimed. Full tables (including nghttp3 `-O3`
-and anhttp3 `--cpu baseline`, min values, invocation counts, payload
-descriptions, callgrind Ir and remaining-gap analysis) are in
+Stage 1: 10/10 workloads pass; Stage 2: 10/10 pass. Sixth round: every workload
+clears both the 2.0× hard target and the 2.2× preferred margin in median and
+min ratios (weakest medians: `qpack_decode_browser` 2.34×, `huffman_decode`
+2.39×, `qpack_decode_100` 2.44×; weakest min ratio 2.33×). Peak RSS: nghttp3
+17.8 MiB, anhttp3 17.7 MiB (unchanged from round 5; the 16 MiB `data_stream`
+frame is present in both harnesses). `valk` could not be built from the
+source-only snapshot and full clones timed out in this environment, so no valk
+numbers are claimed. Full tables (including nghttp3 `-O3` and anhttp3
+`--cpu baseline`, min values, invocation counts, payload descriptions,
+callgrind Ir and remaining-gap analysis) are in
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ## Status

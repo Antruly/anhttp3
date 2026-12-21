@@ -34,6 +34,36 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Huffman decoder (round 6): the 14-bit peek loop decodes two symbols per
+  iteration while `nbits >= 28` (falling back to the single-peek loop on a trie
+  entry), caches the output base once per call for direct overlapping 8-byte
+  stores, loads the remaining 1-3 input bytes in one tail refill, and inlines
+  `huffman_decode_append` plus the QPACK string/name readers into their hot
+  callers. Huffman Ir drops 9.0% (round 5 -> 6), `qpack_decode_100` Ir drops
+  16.3%, and `qpack_decode_browser` drops 10.5%; wall ratios reach 2.39x /
+  2.44x / 2.34x.
+- QPACK dynamic table and decoder/encoder paths (round 6): entries start at
+  word 34 so 64-bit entry/state fields are 8-byte aligned and use the existing
+  `ptr`-based `model.mem_get_u64/mem_set_u64` helpers, eliminating
+  store-forwarding stalls; single-byte static indexed and static name-reference
+  field lines take a direct fast path; unchanged-capacity updates skip queuing a
+  duplicate instruction; unused encoder/connection vectors are lazy. The
+  encoder stream ratio rises 2.35x -> 2.66x (`qpack_blocked_stream` 2.55x).
+- Connection and HTTP/3 hot paths (round 6): inline DATA events are stored in
+  connection state words with aligned 64-bit pin/stream-id access (removing the
+  16-byte scratch bytes handle and its allocation), DATA fast paths and event
+  drain cache the connection vector base, span copies use reserve plus raw word
+  copy, unused connection k/v and output vectors are allocated lazily, complete
+  one-byte HEADERS frames skip the byte-at-a-time frame state machine, and
+  header validation uses scalar state helpers instead of a per-message vector.
+  `data_stream` Ir drops 22.2% and its wall ratio rises 2.02x -> 2.49x;
+  `request_stream` reaches 4.76x and `frame_parse_stream` 3.40x.
+- Benchmark (round 6, 3x15 alternating rounds, core 0, host load ~7.2-7.4):
+  all 10 workloads clear >=2.0x and >=2.2x in both median and min ratios
+  (weakest medians `qpack_decode_browser` 2.34x, `huffman_decode` 2.39x,
+  `qpack_decode_100` 2.44x; weakest min ratio 2.33x), with peak RSS 17.7 MiB
+  vs nghttp3 17.8 MiB. Callgrind Ir per op, Ir ratios against nghttp3 and
+  remaining gaps are documented in `docs/BENCHMARKS.md`.
 - Huffman decoder (round 5): repacked the 14-bit peek table so the consumed
   bit count occupies the top nibble (single-shift extraction, zero marks trie
   fallback, output length in bits 16..17), refills the left-aligned bit window

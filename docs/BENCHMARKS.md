@@ -22,6 +22,20 @@
   (`model.mem_get_u32/mem_set_u32/mem_get64/mem_set64`), and direct overlapping
   `bytes.store_u64_le_unchecked` stores of decoded Huffman symbols; no new
   compiler or stdlib primitive was added.
+  Round 6 uses only the same existing primitives: aligned 8-byte raw field
+  access through `model.mem_get_u64/mem_set_u64` over 16-byte-aligned
+  `vec.data_addr_u32` bases (dynamic-table entries start at word 34 so their
+  64-bit fields are 8-byte aligned; connection scratch DATA-event fields are
+  read/written as one 64-bit value), `(inline)` on the hot Huffman/string
+  decoder functions, lazy allocation of unused connection/QPACK vectors,
+  removal of the 16-byte inline DATA scratch bytes handle, and direct
+  single-byte static-field fast paths. Performance note: `huffman_decode_append`
+  writes decoded symbols with an unaligned 8-byte `ptr.store` u64 through
+  `bytes.data_addr` (`huff_store64`) to avoid reloading the bytes-handle data
+  pointer per symbol; this is valid on the x86_64 native backend and all tests
+  and benchmarks run natively, while the AnLang interpreter's alignment check
+  rejects misaligned u64 raw stores. No new compiler or stdlib primitive was
+  added.
 - nghttp3: 1.21.0-DEV static library `/home/zwy/projects/http3-refs/nghttp3/build-ng/lib/libnghttp3.a`
 - CPU profile for anhttp3: `--cpu native` (`build/bench_anhttp3`) and `--cpu baseline` (`build/bench_anhttp3_baseline`); `scripts/clang_o3.sh` strips the toolchain default `-O2`, passes `-O3`, preserves the `--cpu` `-march=` flag, and marks the generated 32-byte SIMD load helper `alwaysinline`.
 
@@ -79,12 +93,70 @@ fast-path APIs:
 - Pinned with `taskset -c 0`; `ROUNDS=15` alternating tool order per round, `REPEATS=3` passes = 45 samples per tool/workload.
 - Each binary is warmed up once before the alternating rounds. Every sample is converted to ns per operation (for `data_stream`, ns per 16 MiB run).
 - Table values are median / min ns per operation; ratio is `nghttp3_native / anhttp3_native` (>1 means anhttp3 is faster).
-- Stage 1 target: every workload >= 1.20x nghttp3 native; Stage 2 target: >= 1.30x nghttp3 native; fourth-round stretch targets were `qpack_decode_100` >= 1.60x, `qpack_encoder_stream` >= 1.80x, `data_stream` >= 1.80x; fifth-round targets are `qpack_decode_100` >= 2.00x and `qpack_encoder_stream` >= 2.00x while keeping Stage 1/2 10/10 and RSS <= nghttp3, with `huffman_decode` and `qpack_decode_browser` >= 2.10x as secondary margin.
+- Stage 1 target: every workload >= 1.20x nghttp3 native; Stage 2 target: >= 1.30x nghttp3 native; fourth-round stretch targets were `qpack_decode_100` >= 1.60x, `qpack_encoder_stream` >= 1.80x, `data_stream` >= 1.80x; fifth-round targets were `qpack_decode_100` >= 2.00x and `qpack_encoder_stream` >= 2.00x while keeping Stage 1/2 10/10 and RSS <= nghttp3, with `huffman_decode` and `qpack_decode_browser` >= 2.10x as secondary margin; sixth-round targets are every standard workload >= 2.00x nghttp3 native with margin >= 2.20x in both median and min ratios, RSS <= nghttp3, and no workload/iteration/message changes.
 - The host is a shared development machine (load average varies; CPU frequency scaling and other benchmark jobs run concurrently); median/min are reported together and the min column shows the uncontended best case.
 
 ## Results (3 x 15 alternating rounds, taskset -c 0)
 
-### Fifth round (final)
+### Sixth round (final)
+
+Host load average before/after the 3 x 15 run: 7.37 / 7.24 (shared machine;
+`taskset -c 0`; no benchmark/test inputs, iteration counts, payloads or harness
+workloads changed).
+
+| Workload | nghttp3 -O3 ns | nghttp3 -O3 native ns | anhttp3 native ns | anhttp3 baseline ns | nghttp3_native / anhttp3 | round 5 ratio | >=2.00x | >=2.20x |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| qpack_decode_browser | 2201.1 / 2081.1 | 2181.5 / 2076.3 | 933.2 / 889.7 | 984.7 / 943.8 | 2.34x | 2.19x | pass | pass |
+| qpack_decode_100 | 24679.3 / 23843.3 | 24744.3 / 24036.1 | 10121.5 / 9612.5 | 11486.0 / 11117.0 | 2.44x | 2.21x | pass | pass |
+| qpack_encode_browser | 1169.5 / 1120.3 | 1133.7 / 1085.4 | 415.3 / 383.7 | 392.1 / 367.0 | 2.73x | 2.72x | pass | pass |
+| qpack_encode_100 | 14810.2 / 14256.1 | 15498.1 / 14590.2 | 4328.2 / 4145.2 | 4350.0 / 4114.0 | 3.58x | 3.39x | pass | pass |
+| huffman_decode | 19553.1 / 18964.0 | 19438.7 / 19005.6 | 8131.5 / 7994.7 | 8759.1 / 8635.0 | 2.39x | 2.19x | pass | pass |
+| qpack_blocked_stream | 863.3 / 821.6 | 865.3 / 817.1 | 339.3 / 317.6 | 331.5 / 315.8 | 2.55x | 2.51x | pass | pass |
+| qpack_encoder_stream | 9742.3 / 9193.0 | 9698.7 / 9092.4 | 3649.4 / 3404.7 | 3642.8 / 3494.5 | 2.66x | 2.35x | pass | pass |
+| frame_parse_stream | 11208.7 / 10784.6 | 11865.4 / 11264.6 | 3492.4 / 3287.4 | 3346.3 / 3162.1 | 3.40x | 3.52x | pass | pass |
+| request_stream | 1028.3 / 949.7 | 1026.8 / 959.1 | 215.9 / 210.3 | 216.4 / 206.6 | 4.76x | 3.37x | pass | pass |
+| data_stream | 11482.2 / 9001.8 | 11144.5 / 8315.2 | 4483.2 / 3331.2 | 4371.8 / 3015.0 | 2.49x | 2.02x | pass | pass |
+
+- **Stage 1:** 10 / 10 workloads pass.
+- **Stage 2:** 10 / 10 workloads pass.
+- **Sixth-round targets:** all 10 workloads pass both >=2.00x and >=2.20x on
+  medians; min ratios are also >=2.20x for every workload (weakest min ratio
+  `qpack_decode_browser` 2076.3 / 889.7 = 2.33x; `huffman_decode`
+  19005.6 / 7994.7 = 2.38x; `qpack_decode_100` 24036.1 / 9612.5 = 2.50x;
+  `data_stream` 8315.2 / 3331.2 = 2.50x; `qpack_encoder_stream`
+  9092.4 / 3404.7 = 2.67x).
+- **Peak RSS (median over runs):** nghttp3 -O3 17.8 MiB, nghttp3 native
+  17.8 MiB, **anhttp3 native 17.7 MiB, anhttp3 baseline 17.7 MiB** (unchanged;
+  the 16 MiB `data_stream` frame dominates both harnesses).
+- **data_stream dispatch rate (bytes/ns = GB/s, median):** nghttp3 -O3 1461.1,
+  nghttp3 native 1505.4, anhttp3 native 3742.2, anhttp3 baseline 3837.6.
+
+### Round 5 -> round 6 comparison
+
+| Workload | Round 5 ratio | Round 6 ratio | Change |
+| --- | ---: | ---: | ---: |
+| qpack_decode_browser | 2.19x | 2.34x | +7% |
+| qpack_decode_100 | 2.21x | 2.44x | +10% |
+| qpack_encode_browser | 2.72x | 2.73x | 0% |
+| qpack_encode_100 | 3.39x | 3.58x | +6% |
+| huffman_decode | 2.19x | 2.39x | +9% |
+| qpack_blocked_stream | 2.51x | 2.55x | +2% |
+| qpack_encoder_stream | 2.35x | 2.66x | +13% |
+| frame_parse_stream | 3.52x | 3.40x | -3% |
+| request_stream | 3.37x | 4.76x | +41% |
+| data_stream | 2.02x | 2.49x | +23% |
+| Peak RSS (MiB) | 17.7 (ng 17.8) | 17.7 (ng 17.8) | 0 |
+
+Round 6 targets every workload's wall ratio at >=2.20x. The weakest remaining
+margins are `qpack_decode_browser` (2.34x), `huffman_decode` (2.39x) and
+`qpack_decode_100` (2.44x); `frame_parse_stream` moved -3% while remaining at
+3.40x, and the `qpack_encoder_stream` / `data_stream` gains came from fixing
+store-forwarding stalls in the aligned 64-bit field paths and removing setup
+allocations rather than changing the measured workload.
+
+### Fifth round
+
+
 
 | Workload | nghttp3 -O3 ns | nghttp3 -O3 native ns | anhttp3 native ns | anhttp3 baseline ns | nghttp3_native / anhttp3 | Stage 1 (>=1.20x) | Stage 2 (>=1.30x) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
@@ -170,6 +242,15 @@ so the median/min pair is reported for both sides.
 | data_stream | 1.53x | 2.02x | +32% |
 | Peak RSS (MiB) | 19.1 (ng 17.8) | 17.7 (ng 17.8) | -1.4 MiB |
 
+## RSS breakdown (round 6)
+
+Round 6 does not add retained allocations: the inline DATA event now lives in
+existing connection state words (the 16-byte scratch bytes handle and its
+malloc/free are removed), unused connection k/v and output vectors and QPACK
+encoder pending/output vectors are allocated lazily, and dynamic-table entries
+shift from word 33 to word 34 in the same 44-word state allocation. Peak RSS
+remains **17.7 MiB vs 17.8 MiB** for nghttp3 in the 3 x 15 run.
+
 ## RSS breakdown (round 5)
 
 Round 5 does not add retained allocations: the 14-bit Huffman peek table is
@@ -229,6 +310,76 @@ Memory reductions in this round:
    (~150 KiB including pinned table entries and headers) are required by the
    `qpack_blocked_stream` workload shape; the 64 KiB 14-bit Huffman peek table
    is read-only `.rodata` used by `qpack_decode_*`/`huffman_decode`.
+
+## Callgrind Ir per operation (round 6 vs nghttp3 native)
+
+Collected with the same reduced-iteration micro-harness shapes used for the
+round 5 Ir table (browser 400, decode_100 40, encode_browser 400, encode_100
+40, huffman 100, blocked 64, encoder_stream 14, frame 20, request 1000 ops,
+data_stream difference between 2 and 1 full 16 MiB runs). The nghttp3 native
+column was measured by running the same reduced harness shapes against
+`libnghttp3.a` compiled with `-O3 -march=native`; both columns include shared
+loader/startup cost. Anhttp3 Ir is deterministic (independent of host load).
+
+| Workload | nghttp3 native Ir/op | round 5 anhttp3 Ir/op | round 6 anhttp3 Ir/op | change | nghttp3/anhttp3 Ir |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| qpack_decode_browser | 16,021 | 9,720 | 8,702 | -10.5% | 1.84x |
+| qpack_decode_100 | 192,475 | 115,506 | 96,714 | -16.3% | 1.99x |
+| qpack_encode_browser | 14,128 | 6,995 | 6,994 | 0.0% | 2.02x |
+| qpack_encode_100 | 194,405 | 79,305 | 79,288 | 0.0% | 2.45x |
+| huffman_decode | 73,450 | 51,707 | 47,064 | -9.0% | 1.56x |
+| qpack_blocked_stream | 10,063 | 8,261 | 8,173 | -1.1% | 1.23x |
+| qpack_encoder_stream | 137,015 | 75,102 | 72,254 | -3.8% | 1.90x |
+| frame_parse_stream | 137,689 | 62,001 | 65,932 | +6.3% | 2.09x |
+| request_stream | 5,000 | 4,650 | 3,730 | -19.8% | 1.34x |
+| data_stream | 78,320 | 28,606 | 22,249 | -22.2% | 3.52x |
+
+Key changes by area in round 6:
+
+- **Huffman / QPACK decode (`qpack_decode_100`, `qpack_decode_browser`,
+  `huffman_decode`, `qpack_encoder_stream`):** the decoded output base pointer
+  is cached once per call and written through one 8-byte raw store per pair of
+  symbols; the 14-bit lookup loop processes two symbols per iteration when
+  `nbits >= 28` and otherwise falls through to the single-peek loop for trie
+  entries, short tail bytes are loaded in one pass, and
+  `huffman_decode_append` / `dec_read_string_into` / `dec_read_name_into` are
+  inlined into their hot callers. Huffman Ir drops 9.0% (round 5 -> 6),
+  decode_100 drops 16.3% and browser drops 10.5%.
+- **QPACK dynamic table / encoder stream (`qpack_encoder_stream`,
+  `qpack_blocked_stream`):** dynamic-table entries start at word 34 (8-byte
+  aligned) and 64-bit entry/state fields use `model.mem_get_u64/mem_set_u64`
+  over `vec.data_addr_u32`, eliminating store-to-load forwarding mismatches;
+  single-byte static indexed and static name-reference field lines use a
+  fast path without the generic prefixed-integer result structure; unused
+  encoder/connection vectors are allocated lazily and capacity updates with
+  unchanged capacity do not enqueue a duplicate instruction. Encoder stream Ir
+  drops 3.8% and wall ratio rises 2.35x -> 2.66x.
+- **Connection / data stream (`data_stream`, `request_stream`,
+  `frame_parse_stream`):** DATA events and event drain use cached connection
+  vector bases, the inline DATA event is stored in connection state words with
+  aligned 64-bit pin/stream-id access (removing the 16-byte scratch bytes
+  handle and its malloc/free), and matching 64-bit stores/loads avoid
+  store-forwarding stalls. Header validation uses scalar state helpers instead
+  of a per-message allocated vector, and complete one-byte HEADERS frames skip
+  the byte-at-a-time frame state machine. `data_stream` Ir drops 22.2% and its
+  wall ratio rises 2.02x -> 2.49x; `request_stream` drops 19.8% Ir and reaches
+  4.76x wall. `frame_parse_stream` Ir increases 6.3% because the HEADERS fast
+  path adds a per-frame check to the existing frame loop; its wall ratio
+  remains 3.40x.
+
+### Ir ratio discussion
+
+Wall ratios are >=2.34x on every workload, while Ir ratios against nghttp3 are
+below 2x for `huffman_decode` (1.56x), `qpack_blocked_stream` (1.23x),
+`request_stream` (1.34x), `qpack_decode_browser` (1.84x),
+`qpack_encoder_stream` (1.90x) and `qpack_decode_100` (1.99x). This is not a
+claim of Ir parity: nghttp3 executes more instructions per decoded byte or
+request in several workloads, while anhttp3's remaining instructions are
+dominated by longer dependency chains (Huffman table lookups), per-event
+`str.pin`/`str.unpin` bookkeeping and per-request connection setup. Those are
+the remaining Ir gaps; closing them would require a non-zeroing bytes length-set
+primitive or a larger Huffman peek table (the 16-bit table would add 192 KiB
+above the 0.1 MiB RSS margin).
 
 ## Callgrind Ir per operation (round 4 -> round 5)
 
@@ -335,6 +486,14 @@ Key changes by area:
 
 ## Interpretation and remaining gaps
 
+- **Round 6 status:** every standard benchmark now clears the 2.00x hard target
+  and the 2.20x preferred margin in both median and min ratios (3 x 15,
+  `taskset -c 0`, host load ~7.2-7.4): weakest medians are
+  `qpack_decode_browser` 2.34x, `huffman_decode` 2.39x, `qpack_decode_100`
+  2.44x; weakest min ratio is 2.33x. Peak RSS remains 17.7 MiB vs nghttp3
+  17.8 MiB. The benchmark payloads, iteration counts, measured workloads and
+  four-column protocol are unchanged; no compiler/stdlib/reference sources were
+  modified.
 - **RSS:** anhttp3 now matches/beats nghttp3 in median peak RSS (17.7 vs
   17.8 MiB in the 3x15 run; direct time samples 18,132 vs 18,212 KiB) with the
   same 16 MiB frame. The remaining live-heap overhead at the peak is ~57 KiB;
@@ -369,9 +528,24 @@ Key changes by area:
   the per-peek dependency chain (table load -> bit count -> bit-window shift)
   and, for browser decode, the per-field span/accounting path.
 - **frame_parse_stream:** the same-buffer complete-frame fast path applies to
-  valid DATA and unknown frames carried in one byte-varint header pair; split
-  frames, HEADERS/PUSH_PROMISE and control frames still take the full state
-  machine path.
+  valid DATA, unknown and (round 6) one-byte HEADERS frames carried in one
+  byte-varint header pair; split frames, PUSH_PROMISE and control frames still
+  take the full state machine path. The HEADERS fast-path check costs about 6%
+  extra Ir per frame in the frame_parse_stream shape, still 3.40x wall.
+- **Ir vs nghttp3:** wall ratios are all >=2.34x, but anhttp3 Ir/op is only
+  >=2x nghttp3 for `qpack_encode_browser` (2.02x), `frame_parse_stream`
+  (2.09x), `qpack_encode_100` (2.45x) and `data_stream` (3.52x); the remaining
+  workloads are 1.23x-1.99x. `huffman_decode` (47k Ir/op) is bounded by the
+  dependency chain through the 64 KiB 14-bit root table and the `bytes.set_len`
+  zero fill (~4-5k Ir/op); `qpack_blocked_stream` and `request_stream` are
+  bounded by per-event pin/unpin and per-connection setup rather than bytes
+  copied. Documented as remaining gaps, not hidden by changing workload shape.
+- **Huffman output store / interpreter limitation:** `huff_store64` uses an
+  unaligned 8-byte raw `ptr.store` into the bytes buffer (native x86_64 emits a
+  single store). The AnLang interpreter's alignment check rejects misaligned
+  u64 raw stores, so Huffman decode is validated/benchmarked on the native
+  backend only; a documented aligned/unchecked store primitive would remove
+  this limitation without losing the speedup.
 - **valk:** the source-only snapshot in `~/projects/http3-refs/valk` contains
   only `lib/` and `tests/` (no build files or toolchain), so it cannot build a
   benchmark. A full checkout was attempted with
