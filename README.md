@@ -66,8 +66,11 @@ make build                 # build/anhttp3, build/anhttp3_conn and test binaries
 ./tests/run_tests.sh       # AnLang tests, nghttp3 diff, encoder diff, split
 make diff-test             # nghttp3 oracle differential only
 make split-test            # split-invariance tests only
+make lib                   # build/libanhttp3.so (C ABI shared library)
+make capi-test             # C ABI ctypes + C11 smoke tests
 make build-bench           # nghttp3 (-O3, native), anhttp3 (native, baseline)
 make bench                 # alternating benchmark (3 x 15 rounds by default)
+make bench-capi            # C ABI microbenchmark (not HttpArena)
 ```
 
 Toolchain overrides:
@@ -113,6 +116,7 @@ Sources live in [`src/`](src):
 | `conn.anl` | Connection state machine, event queue, emitters |
 | `api.anl` | Small convenience facade (`h3_conn_open`, pair helpers) |
 | `main.anl` | Line-oriented test/verdict CLI |
+| `capi.anl` | C ABI shared-library entry points (94 `anhttp3_*` exports) |
 
 ### HTTP/3 connection
 
@@ -207,6 +211,25 @@ dynamic table is empty, the encoder replays repeated fields from a bounded
   `varint_put(hb, v) -> bool`, `frame_parse(s, off, len) -> h3_frame`,
   `settings_validate(s, off, len, role) -> error code`.
 
+### C ABI shared library
+
+`make lib` builds `build/libanhttp3.so` from `src/capi.anl` with the public
+header [`include/anhttp3.h`](../include/anhttp3.h) (C11, `extern "C"` guards,
+Linux ELF x86-64 LP64; `ldd` depends only on libc). It exposes 94 symbols with
+the `anhttp3_` prefix covering varints, frame parse/build, SETTINGS validation,
+Huffman encode/decode, QPACK decoder/encoder handles (static/dynamic tables,
+Huffman, blocked streams/resume/cancel, encoder/decoder streams), and a
+sans-IO HTTP/3 connection handle (feed stream bytes, drain events, emit/send
+frames and control/QPACK streams). Caller-buffer APIs use size query /
+`ANHTTP3_ERR_BUFFER_TOO_SMALL` + required length / optional trailing NUL;
+stateful stream and connection emitters do not advance state on retry.
+Handles are single-threaded; the AnLang runtime uses process-global allocation
+without a lock (synchronize externally or isolate per thread). `make capi-test`
+runs ctypes vectors plus corpus parity against the AnLang CLIs (2121 QPACK
+decoder, 885 connection, 492 encoder cases) and a 32-check C11 smoke test.
+See [`docs/C_API.md`](docs/C_API.md) for ownership, buffer semantics, event and
+error APIs, threading, and the C ABI microbenchmark.
+
 ## Compliance
 
 Functional semantics are aligned with **nghttp3 1.21.0-DEV** and RFC 9114 /
@@ -272,6 +295,9 @@ runtime dependencies beyond the AnLang runtime/libc.
   protocol, whitelist categories, reference design notes.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — environment, workloads,
   measurement protocol, full results, RSS and bottleneck notes.
+- [`docs/C_API.md`](docs/C_API.md) — C ABI shared library: exports, handles,
+  ownership/retention, buffer and event semantics, threading, tests and
+  microbenchmark.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md),
   [`AGENTS.md`](AGENTS.md), [`SECURITY.md`](SECURITY.md),
   [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md),
