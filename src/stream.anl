@@ -22,7 +22,7 @@
     (params (si u64))
     (ret u64)
     (effects)
-    (return (add (const u64 64) (shl si (const u64 5)))))
+    (return (add (const u64 96) (shl si (const u64 5)))))
 
   (fn conn_stream_count
     (inline)
@@ -417,7 +417,12 @@
         (call st_set c (const u64 56) (add si (const u64 1))))
       (do
         (call st_set c (const u64 56) (const u64 0))))
-    (call sth_insert c stream_id si)
+    (if (gt (call sth_h c) (const i64 0))
+      (do (call sth_insert c stream_id si))
+      (do
+        (if (ge (call conn_stream_count c) (const u64 8))
+          (do (call sth_rehash c (const u64 32)))
+          (do))))
     (return si))
 
   (fn stream_remove
@@ -451,7 +456,7 @@
       (do (return (const unit)))
       (do))
     ;; No pending events: drop the trailing record slot and compact the event base.
-    (let newbase (add (const u64 64) (shl last (const u64 5))))
+    (let newbase (add (const u64 96) (shl last (const u64 5))))
     (let r (vec.set_len_u32 c newbase))
     (drop r)
     (call st_set c (const u64 59) newbase)

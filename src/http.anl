@@ -2,7 +2,7 @@
   (module anhttp3.http)
 
   (import "model.anl"
-    (only http_msg_info err_h3_message_error err_h3_no_error vec_ensure))
+    (only http_msg_info err_h3_message_error err_h3_no_error st_get st_set vec_ensure))
   (import "qpack_common.anl"
     (only qpack_read_int))
 
@@ -13,25 +13,25 @@
     (params (b u32))
     (ret bool)
     (effects)
-    (if (and (ge b (const u32 97)) (le b (const u32 122))) (do (return (const bool true))) (do))
-    (if (and (ge b (const u32 48)) (le b (const u32 57))) (do (return (const bool true))) (do))
-    (let extra "!#$%&'*+-.^_`|~")
-    (let i (const u64 0))
-    (while (lt i (str.len extra))
+    (let bu (cast wrap u64 b))
+    (if (lt bu (const u64 64))
       (do
-        (if (eq b (cast wrap u32 (str.byte_at extra i)))
-          (do (return (const bool true))) (do))
-        (set i (add i (const u64 1)))))
+        (return (ne (band (shr (const u64 288068722172624896) bu) (const u64 1)) (const u64 0))))
+      (do))
+    (if (lt bu (const u64 128))
+      (do
+        (return (ne (band (shr (const u64 6341068274263916544) (sub bu (const u64 64))) (const u64 1)) (const u64 0))))
+      (do))
     (return (const bool false)))
 
   (fn hx_name_valid
     (params (name string))
     (ret bool)
-    (effects)
+    (effects alloc)
     (let n (str.len name))
     (if (eq n (const u64 0)) (do (return (const bool false))) (do))
     (let start (const u64 0))
-    (if (eq (str.byte_at name (const u64 0)) (const u8 58))
+    (if (eq (str.byte_at_unchecked name (const u64 0)) (const u32 58))
       (do
         (if (lt n (const u64 2)) (do (return (const bool false))) (do))
         (set start (const u64 1)))
@@ -39,7 +39,7 @@
     (let i start)
     (while (lt i n)
       (do
-        (let b (cast wrap u32 (str.byte_at name i)))
+        (let b (cast wrap u32 (str.byte_at_unchecked name i)))
         (if (not (call hx_is_tchar b)) (do (return (const bool false))) (do))
         (set i (add i (const u64 1)))))
     (return (const bool true)))
@@ -48,31 +48,37 @@
     (doc "Classify a regular field name: 0 keep, 1 drop, 2 malformed (uppercase).")
     (params (name string))
     (ret u64)
-    (effects)
+    (effects alloc)
     (let n (str.len name))
     (if (eq n (const u64 0)) (do (return (const u64 1))) (do))
     (let i (const u64 0))
     (while (lt i n)
       (do
-        (let c (cast wrap u32 (str.byte_at name i)))
+        (let c (cast wrap u32 (str.byte_at_unchecked name i)))
         (if (and (ge c (const u32 65)) (le c (const u32 90)))
           (do (return (const u64 2))) (do))
-        (if (not (call hx_is_tchar c))
-          (do (return (const u64 1))) (do))
+        (if (and (ge c (const u32 97)) (le c (const u32 122)))
+          (do)
+          (do
+            (if (and (ge c (const u32 48)) (le c (const u32 57)))
+              (do)
+              (do
+                (if (not (call hx_is_tchar c))
+                  (do (return (const u64 1))) (do))))))
         (set i (add i (const u64 1)))))
     (return (const u64 0)))
 
   (fn hx_authority_ok
     (params (v string))
     (ret bool)
-    (effects)
+    (effects alloc)
     (let n (str.len v))
     (if (eq n (const u64 0)) (do (return (const bool false))) (do))
     (let extra "!$%&'()*+,-.:;=[]_~")
     (let i (const u64 0))
     (while (lt i n)
       (do
-        (let c (cast wrap u32 (str.byte_at v i)))
+        (let c (cast wrap u32 (str.byte_at_unchecked v i)))
         (let ok (or (and (ge c (const u32 48)) (le c (const u32 57)))
                  (or (and (ge c (const u32 65)) (le c (const u32 90)))
                   (or (and (ge c (const u32 97)) (le c (const u32 122)))
@@ -96,24 +102,48 @@
   (fn hx_value_valid
     (params (v string))
     (ret bool)
-    (effects)
+    (effects alloc)
     (let n (str.len v))
     (if (eq n (const u64 0)) (do (return (const bool true))) (do))
-    (let first (cast wrap u32 (str.byte_at v (const u64 0))))
-    (let last (cast wrap u32 (str.byte_at v (sub n (const u64 1)))))
+    (let first (cast wrap u32 (str.byte_at_unchecked v (const u64 0))))
+    (let last (cast wrap u32 (str.byte_at_unchecked v (sub n (const u64 1)))))
     (if (or (eq first (const u32 32)) (eq first (const u32 9)))
       (do (return (const bool false))) (do))
     (if (or (eq last (const u32 32)) (eq last (const u32 9)))
       (do (return (const bool false))) (do))
     (let i (const u64 0))
-    (while (lt i n)
+    (let ok (const bool true))
+    (while (and ok (le (add i (const u64 8)) n))
       (do
-        (let b (cast wrap u32 (str.byte_at v i)))
-        (let ok (or (eq b (const u32 9))
-                 (and (ge b (const u32 32)) (ne b (const u32 127)))))
-        (if (not ok) (do (return (const bool false))) (do))
+        (let w (str.load_u64_le_unchecked v i))
+        (let hi (band w (const u64 9259542123273814144)))
+        (let lt20 (band (band (sub w (const u64 2314885530818453536))
+                              (bitnot w))
+                        (const u64 9259542123273814144)))
+        (let x7f (bxor w (const u64 9187201950435737471)))
+        (let eq7f (band (band (sub x7f (const u64 72340172838076673))
+                              (bitnot x7f))
+                        (const u64 9259542123273814144)))
+        (if (or (ne hi (const u64 0)) (or (ne lt20 (const u64 0)) (ne eq7f (const u64 0))))
+          (do
+            (let j (const u64 0))
+            (while (and ok (lt j (const u64 8)))
+              (do
+                (let b (cast wrap u32 (str.byte_at_unchecked v (add i j))))
+                (if (or (eq b (const u32 9)) (and (ge b (const u32 32)) (ne b (const u32 127))))
+                  (do)
+                  (do (set ok (const bool false))))
+                (set j (add j (const u64 1))))))
+          (do))
+        (set i (add i (const u64 8)))))
+    (while (and ok (lt i n))
+      (do
+        (let bt (cast wrap u32 (str.byte_at_unchecked v i)))
+        (if (or (eq bt (const u32 9)) (and (ge bt (const u32 32)) (ne bt (const u32 127))))
+          (do)
+          (do (set ok (const bool false))))
         (set i (add i (const u64 1)))))
-    (return (const bool true)))
+    (return ok))
 
   (fn hx_token_valid
     (params (v string))
@@ -140,14 +170,14 @@
   (fn hx_parse_u64
     (params (s string))
     (ret i64)
-    (effects)
+    (effects alloc)
     (let n (str.len s))
     (if (eq n (const u64 0)) (do (return (sub (const i64 0) (const i64 1)))) (do))
     (let i (const u64 0))
     (let v (const u64 0))
     (while (lt i n)
       (do
-        (let b (cast wrap u64 (str.byte_at s i)))
+        (let b (cast wrap u64 (str.byte_at_unchecked s i)))
         (if (or (lt b (const u64 48)) (gt b (const u64 57)))
           (do (return (sub (const i64 0) (const i64 1)))) (do))
         (let d (sub b (const u64 48)))
@@ -162,12 +192,12 @@
   (fn hx_parse_status
     (params (s string))
     (ret i64)
-    (effects)
+    (effects alloc)
     (if (ne (str.len s) (const u64 3))
       (do (return (sub (const i64 0) (const i64 1)))) (do))
-    (let a (cast wrap u64 (str.byte_at s (const u64 0))))
-    (let b (cast wrap u64 (str.byte_at s (const u64 1))))
-    (let c (cast wrap u64 (str.byte_at s (const u64 2))))
+    (let a (cast wrap u64 (str.byte_at_unchecked s (const u64 0))))
+    (let b (cast wrap u64 (str.byte_at_unchecked s (const u64 1))))
+    (let c (cast wrap u64 (str.byte_at_unchecked s (const u64 2))))
     (if (or (lt a (const u64 49)) (gt a (const u64 57)))
       (do (return (sub (const i64 0) (const i64 1)))) (do))
     (if (or (lt b (const u64 48)) (gt b (const u64 57)))
@@ -181,11 +211,22 @@
     (params (name string))
     (ret bool)
     (effects)
-    (if (call hx_eq_lit name "connection") (do (return (const bool true))) (do))
-    (if (call hx_eq_lit name "proxy-connection") (do (return (const bool true))) (do))
-    (if (call hx_eq_lit name "keep-alive") (do (return (const bool true))) (do))
-    (if (call hx_eq_lit name "transfer-encoding") (do (return (const bool true))) (do))
-    (if (call hx_eq_lit name "upgrade") (do (return (const bool true))) (do))
+    (let n (str.len name))
+    (if (eq n (const u64 10))
+      (do
+        (if (or (str.eq name "connection") (str.eq name "keep-alive"))
+          (do (return (const bool true)))
+          (do)))
+      (do))
+    (if (eq n (const u64 16))
+      (do (if (str.eq name "proxy-connection") (do (return (const bool true))) (do)))
+      (do))
+    (if (eq n (const u64 17))
+      (do (if (str.eq name "transfer-encoding") (do (return (const bool true))) (do)))
+      (do))
+    (if (eq n (const u64 7))
+      (do (if (str.eq name "upgrade") (do (return (const bool true))) (do)))
+      (do))
     (return (const bool false)))
 
   (fn hx_info_err
@@ -446,101 +487,110 @@
     (let keep (const bool false))
     (let nact (call hx_name_action name))
     (if (eq nact (const u64 2))
+      (do (set err (call err_h3_message_error)))
+      (do))
+    (if (eq nact (const u64 0))
       (do
-        (set err (call err_h3_message_error)))
-      (do
-        (if (eq nact (const u64 0))
+        (let nlen (str.len name))
+        (let cls (const u64 0))
+        (if (eq nlen (const u64 10))
           (do
-            (if (call hx_forbidden_field name)
+            (if (or (str.eq name "connection") (str.eq name "keep-alive"))
+              (do (set cls (const u64 4))) (do)))
+          (do))
+        (if (eq nlen (const u64 16))
+          (do (if (str.eq name "proxy-connection") (do (set cls (const u64 4))) (do)))
+          (do))
+        (if (eq nlen (const u64 17))
+          (do (if (str.eq name "transfer-encoding") (do (set cls (const u64 4))) (do)))
+          (do))
+        (if (eq nlen (const u64 7))
+          (do (if (str.eq name "upgrade") (do (set cls (const u64 4))) (do)))
+          (do))
+        (if (eq nlen (const u64 2))
+          (do (if (str.eq name "te") (do (set cls (const u64 1))) (do)))
+          (do))
+        (if (eq nlen (const u64 4))
+          (do (if (str.eq name "host") (do (set cls (const u64 2))) (do)))
+          (do))
+        (if (eq nlen (const u64 14))
+          (do (if (str.eq name "content-length") (do (set cls (const u64 3))) (do)))
+          (do))
+        (if (eq cls (const u64 4))
+          (do (set err (call err_h3_message_error)))
+          (do))
+        (if (eq cls (const u64 1))
+          (do
+            (if (str.eq value "trailers")
+              (do (set keep (const bool true)))
+              (do (set err (call err_h3_message_error)))))
+          (do))
+        (if (eq cls (const u64 2))
+          (do
+            (if trailers
+              (do)
               (do
-                (set err (call err_h3_message_error)))
-              (do))
-            (if (and (eq err (const u64 0)) (call hx_eq_lit name "te"))
-              (do
-                (if (call hx_eq_lit value "trailers")
+                (if (call hx_authority_ok value)
                   (do
-                    (set keep (const bool true)))
-                  (do
-                    (set err (call err_h3_message_error)))))
-              (do))
-            (if (and (eq err (const u64 0)) (call hx_eq_lit name "host"))
-              (do
-                (if trailers
-                  (do)
-                  (do
-                    (if (not (call hx_authority_ok value))
-                      (do)
+                    (if (ne (band fl (const u64 32)) (const u64 0))
+                      (do (set err (call err_h3_message_error)))
                       (do
-                        (if (ne (band fl (const u64 32)) (const u64 0))
-                          (do
-                            (set err (call err_h3_message_error)))
-                          (do
-                            (set fl (bor fl (const u64 32)))
-                            (set keep (const bool true)))))))))
+                        (set fl (bor fl (const u64 32)))
+                        (set keep (const bool true)))))
+                  (do)))))
+          (do))
+        (if (eq cls (const u64 3))
+          (do
+            (let dropit (const bool false))
+            (if trailers (do (set dropit (const bool true))) (do))
+            (if (and (not dropit) (and is_request (ne (band fl (const u64 4096)) (const u64 0))))
+              (do (set dropit (const bool true)))
               (do))
-            (if (and (eq err (const u64 0)) (call hx_eq_lit name "content-length"))
+            (if (and (not dropit) (and (not is_request) (and (ge sc (const u64 100)) (lt sc (const u64 200)))))
+              (do (set dropit (const bool true)))
+              (do))
+            (if dropit
+              (do)
               (do
-                (let dropit (const bool false))
-                (if trailers
+                (if (and (not is_request) (eq sc (const u64 204)))
                   (do
-                    (set dropit (const bool true)))
-                  (do))
-                (if (and (not dropit) (and is_request (ne (band fl (const u64 4096)) (const u64 0))))
-                  (do
-                    (set dropit (const bool true)))
-                  (do))
-                (if (and (not dropit) (and (not is_request) (and (ge sc (const u64 100)) (lt sc (const u64 200)))))
-                  (do
-                    (set dropit (const bool true)))
-                  (do))
-                (if (not dropit)
-                  (do
-                    (if (and (not is_request) (eq sc (const u64 204)))
+                    (if (ne (band fl (const u64 256)) (const u64 0))
+                      (do (set err (call err_h3_message_error)))
                       (do
+                        (if (not (str.eq value "0"))
+                          (do (set err (call err_h3_message_error)))
+                          (do)))))
+                  (do
+                    (let pcl (call hx_parse_u64 value))
+                    (if (lt pcl (const i64 0))
+                      (do (set err (call err_h3_message_error)))
+                      (do
+                        (let clv (cast wrap u64 pcl))
                         (if (ne (band fl (const u64 256)) (const u64 0))
                           (do
-                            (set err (call err_h3_message_error)))
+                            (if (ne cl clv)
+                              (do (set err (call err_h3_message_error)))
+                              (do (set keep (const bool true)))))
                           (do
-                            (if (not (call hx_eq_lit value "0"))
-                              (do
-                                (set err (call err_h3_message_error)))
-                              (do)))))
-                      (do
-                        (let pcl (call hx_parse_u64 value))
-                        (if (lt pcl (const i64 0))
-                          (do
-                            (set err (call err_h3_message_error)))
-                          (do
-                            (let clv (cast wrap u64 pcl))
-                            (if (ne (band fl (const u64 256)) (const u64 0))
-                              (do
-                                (if (ne cl clv)
-                                  (do
-                                    (set err (call err_h3_message_error)))
-                                  (do
-                                    (set keep (const bool true)))))
-                              (do
-                                (set cl clv)
-                                (set fl (bor fl (const u64 256)))
-                                (set keep (const bool true)))))))))
-                  (do)))
-              (do))
-            (if (and (eq err (const u64 0)) (not (call hx_eq_lit name "te")))
+                            (set cl clv)
+                            (set fl (bor fl (const u64 256)))
+                            (set keep (const bool true)))))))))))
+          (do))
+        (if (eq cls (const u64 0))
+          (do
+            (if (call hx_value_valid value)
               (do
-                (if (and (not (call hx_eq_lit name "host"))
-                         (and (not (call hx_eq_lit name "content-length"))
-                              (call hx_value_valid value)))
-                  (do
-                    (set fl (bor fl (const u64 1)))
-                    (set keep (const bool true)))
-                  (do)))
+                (set fl (bor fl (const u64 1)))
+                (set keep (const bool true)))
               (do)))
-          (do))))
+          (do)))
+      (do))
     (return (make hv_state (field fl fl) (field cl cl) (field sc sc)
               (field err err) (field keep keep))))
 
-  (fn http_validate_trailers
-    (params (body string) (spans i64))
+
+  (fn http_validate_trailers_impl
+    (params (body string) (spans i64) (mutate bool))
     (ret http_msg_info)
     (effects alloc)
     (let hc (shr (vec.len_u32 spans) (const u64 2)))
@@ -550,10 +600,10 @@
     (while (and (eq err (const u64 0)) (lt i hc))
       (do
         (let off (shl i (const u64 2)))
-        (let noff (cast wrap u64 (vec.get_u32 spans off (const u32 0))))
-        (let nlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 1)) (const u32 0))))
-        (let voff (cast wrap u64 (vec.get_u32 spans (add off (const u64 2)) (const u32 0))))
-        (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
+        (let noff (call st_get spans off))
+        (let nlen (call st_get spans (add off (const u64 1))))
+        (let voff (call st_get spans (add off (const u64 2))))
+        (let vlen (call st_get spans (add off (const u64 3))))
         (if (ne nlen (const u64 0))
           (do
             (let name (str.slice body noff nlen))
@@ -569,20 +619,20 @@
                 (set err (get ns err))
                 (if (and (eq err (const u64 0)) (get ns keep))
                   (do
-                    (if (ne wr i)
+                    (if (and mutate (ne wr i))
                       (do
-                        (let p1 (vec.set_u32 spans (shl wr (const u64 2)) (cast wrap u32 noff)))
-                        (let p2 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 1)) (cast wrap u32 nlen)))
-                        (let p3 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 2)) (cast wrap u32 voff)))
-                        (let p4 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 3)) (cast wrap u32 vlen)))
-                        (drop p1) (drop p2) (drop p3) (drop p4))
+                        (call st_set spans (shl wr (const u64 2)) noff)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 1)) nlen)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 2)) voff)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 3)) vlen))
                       (do))
                     (set wr (add wr (const u64 1))))
                   (do)))))
           (do))
         (set i (add i (const u64 1)))))
-    (let sl (vec.set_len_u32 spans (shl wr (const u64 2))))
-    (drop sl)
+    (if mutate
+      (do (let sl (vec.set_len_u32 spans (shl wr (const u64 2)))) (drop sl))
+      (do))
     (if (ne err (const u64 0))
       (do
         (return (call hx_info_err)))
@@ -593,14 +643,21 @@
               (field status_code (const u64 0)) (field informational (const bool false))
               (field no_body (const bool false)))))
 
-  (fn http_validate_ext
+
+  (fn http_validate_trailers
+    (params (body string) (spans i64))
+    (ret http_msg_info)
+    (effects alloc)
+    (return (call http_validate_trailers_impl body spans (const bool true))))
+
+  (fn http_validate_ext_impl
     (doc "Validate headers/trailers with explicit extended-CONNECT (:protocol) permission.")
-    (params (is_request bool) (trailers bool) (body string) (spans i64) (allow_protocol bool))
+    (params (is_request bool) (trailers bool) (body string) (spans i64) (allow_protocol bool) (mutate bool))
     (ret http_msg_info)
     (effects alloc)
     (if trailers
       (do
-        (return (call http_validate_trailers body spans)))
+        (return (call http_validate_trailers_impl body spans mutate)))
       (do))
     (let fl (const u64 0))
     (let cl (const u64 0))
@@ -613,10 +670,10 @@
     (while (and (eq err (const u64 0)) (lt i hc))
       (do
         (let off (shl i (const u64 2)))
-        (let noff (cast wrap u64 (vec.get_u32 spans off (const u32 0))))
-        (let nlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 1)) (const u32 0))))
-        (let voff (cast wrap u64 (vec.get_u32 spans (add off (const u64 2)) (const u32 0))))
-        (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
+        (let noff (call st_get spans off))
+        (let nlen (call st_get spans (add off (const u64 1))))
+        (let voff (call st_get spans (add off (const u64 2))))
+        (let vlen (call st_get spans (add off (const u64 3))))
         (if (ne nlen (const u64 0))
           (do
             (let name (str.slice body noff nlen))
@@ -633,13 +690,12 @@
                 (set err (get ns err))
                 (if (and (eq err (const u64 0)) (get ns keep))
                   (do
-                    (if (ne wr i)
+                    (if (and mutate (ne wr i))
                       (do
-                        (let p1 (vec.set_u32 spans (shl wr (const u64 2)) (cast wrap u32 noff)))
-                        (let p2 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 1)) (cast wrap u32 nlen)))
-                        (let p3 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 2)) (cast wrap u32 voff)))
-                        (let p4 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 3)) (cast wrap u32 vlen)))
-                        (drop p1) (drop p2) (drop p3) (drop p4))
+                        (call st_set spans (shl wr (const u64 2)) noff)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 1)) nlen)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 2)) voff)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 3)) vlen))
                       (do))
                     (set wr (add wr (const u64 1))))
                   (do)))
@@ -654,20 +710,20 @@
                 (set err (get ns2 err))
                 (if (and (eq err (const u64 0)) (get ns2 keep))
                   (do
-                    (if (ne wr i)
+                    (if (and mutate (ne wr i))
                       (do
-                        (let p5 (vec.set_u32 spans (shl wr (const u64 2)) (cast wrap u32 noff)))
-                        (let p6 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 1)) (cast wrap u32 nlen)))
-                        (let p7 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 2)) (cast wrap u32 voff)))
-                        (let p8 (vec.set_u32 spans (add (shl wr (const u64 2)) (const u64 3)) (cast wrap u32 vlen)))
-                        (drop p5) (drop p6) (drop p7) (drop p8))
+                        (call st_set spans (shl wr (const u64 2)) noff)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 1)) nlen)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 2)) voff)
+                        (call st_set spans (add (shl wr (const u64 2)) (const u64 3)) vlen))
                       (do))
                     (set wr (add wr (const u64 1))))
                   (do)))))
           (do))
         (set i (add i (const u64 1)))))
-    (let sl (vec.set_len_u32 spans (shl wr (const u64 2))))
-    (drop sl)
+    (if mutate
+      (do (let sl (vec.set_len_u32 spans (shl wr (const u64 2)))) (drop sl))
+      (do))
     (if (ne err (const u64 0))
       (do
         (return (call hx_info_err)))
@@ -742,6 +798,20 @@
               (field method_head method_head) (field method_connect method_connect)
               (field status_code sc) (field informational informational)
               (field no_body no_body))))
+
+
+  (fn http_validate_ext
+    (params (is_request bool) (trailers bool) (body string) (spans i64) (allow_protocol bool))
+    (ret http_msg_info)
+    (effects alloc)
+    (return (call http_validate_ext_impl is_request trailers body spans allow_protocol (const bool true))))
+
+  (fn http_validate_ext_ro
+    (doc "Read-only validation variant; spans are never compacted or modified.")
+    (params (is_request bool) (trailers bool) (body string) (spans i64) (allow_protocol bool))
+    (ret http_msg_info)
+    (effects alloc)
+    (return (call http_validate_ext_impl is_request trailers body spans allow_protocol (const bool false))))
 
   (fn http_validate
     (doc "Validate a decoded HTTP/3 header or trailer list. is_request selects request vs response rules.")
