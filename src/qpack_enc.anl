@@ -673,26 +673,27 @@
     (ret u64)
     (effects alloc)
     (let n (str.len s))
-    (let h (band (add (const u64 14695981039346656037) n) (const u64 4294967295)))
+    (let m (const u64 4294967295))
+    (let h (band (add (const u64 14695981039346656037) n) m))
     (if (ge n (const u64 8))
       (do
         (let a8 (cast wrap u64 (str.load_u64_le s (const u64 0))))
         (let b8 (cast wrap u64 (str.load_u64_le s (sub n (const u64 8)))))
-        (set h (band (mul (bxor h a8) (const u64 1099511628211)) (const u64 4294967295)))
-        (set h (band (mul (bxor h b8) (const u64 1099511628211)) (const u64 4294967295))))
+        (set h (band (mul (bxor h (band (bxor a8 (shr a8 (const u64 32))) m)) (const u64 1099511628211)) m))
+        (set h (band (mul (bxor h (band (bxor b8 (shr b8 (const u64 32))) m)) (const u64 1099511628211)) m)))
       (do
         (if (ge n (const u64 4))
           (do
             (let a4 (cast wrap u64 (str.load_u32_le s (const u64 0))))
             (let b4 (cast wrap u64 (str.load_u32_le s (sub n (const u64 4)))))
-            (set h (band (mul (bxor h a4) (const u64 1099511628211)) (const u64 4294967295)))
-            (set h (band (mul (bxor h b4) (const u64 1099511628211)) (const u64 4294967295))))
+            (set h (band (mul (bxor h a4) (const u64 1099511628211)) m))
+            (set h (band (mul (bxor h b4) (const u64 1099511628211)) m)))
           (do
             (let i (const u64 0))
             (while (lt i n)
               (do
                 (let bb (cast wrap u64 (str.byte_at s i)))
-                (set h (band (mul (bxor h bb) (const u64 1099511628211)) (const u64 4294967295)))
+                (set h (band (mul (bxor h bb) (const u64 1099511628211)) m))
                 (set i (add i (const u64 1)))))))))
     (return h))
 
@@ -701,10 +702,12 @@
     (params (name string) (value string))
     (ret u64)
     (effects alloc)
+    (let m (const u64 4294967295))
     (let hn (call enc_hash_str name))
     (let hv (call enc_hash_str value))
-    (let h (band (bxor hn (mul hv (const u64 16777619))) (const u64 4294967295)))
-    (return (band (bxor h (shl h (const u64 7))) (const u64 4294967295))))
+    (let h (band (bxor hn (band (mul hv (const u64 16777619)) m)) m))
+    (set h (band (mul (bxor h (shr h (const u64 16))) (const u64 2246822519)) m))
+    (return (band (bxor h (shr h (const u64 13))) m)))
 
   (fn enc_cache_get
     (params (cv i64) (name string) (value string) (hh u64) (huff bool) (never bool))
@@ -1128,9 +1131,9 @@
     (if (eq st (const i64 2)) (do (return (sub (const i64 0) (const i64 514)))) (do))
     (let pv (call st_get_handle h (const u64 20)))
     (let idx (call psec_find pv sid))
-    (if (eq idx (const u64 18446744073709551615))
-      (do (return (sub (const i64 0) (const i64 514)))) (do))
-    (call psec_remove pv idx)
+    (if (ne idx (const u64 18446744073709551615))
+      (do (call psec_remove pv idx))
+      (do))
     (return (cast wrap i64 (sub npos pos))))
 
   (fn enc_ds_parse_one

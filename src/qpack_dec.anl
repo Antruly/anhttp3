@@ -70,6 +70,7 @@
     (call st_set_handle h (const u64 28) (const i64 0))
     (call st_set_handle h (const u64 30) (const i64 0))
     (call st_set h (const u64 32) (const u64 1))
+    (call st_set_handle h (const u64 33) (const i64 0))
     (return h))
 
   (fn qpack_dec_set_max_field_section_size
@@ -112,6 +113,10 @@
     (let chc (call st_get_handle h (const u64 26)))
     (if (ne chc (const i64 0))
       (do (str.unpin chc) (call st_set_handle h (const u64 26) (const i64 0)))
+      (do))
+    (let fhb (call st_get_handle h (const u64 33)))
+    (if (ne fhb (const i64 0))
+      (do (bytes.free fhb) (call st_set_handle h (const u64 33) (const i64 0)))
       (do))
     (vec.free_u32 h)
     (return (const unit)))
@@ -840,7 +845,8 @@
       (do))
     (let hcount (const u64 0))
     (let fsize (const u64 0))
-    (let fl_hb (const i64 0))
+    (let fl_hb (call st_get_handle h (const u64 33)))
+    (let fh_used (const bool false))
     (let fmax (call st_get64 h (const u64 16)))
     (while (and (eq err (const u64 0)) (lt pos limit))
       (do
@@ -867,20 +873,27 @@
                     (set fsize (add fsize addsz))
                     (if (ne fneg (const u64 0))
                       (do
-                        (if (eq fl_hb (const i64 0))
+                        (if (not fh_used)
                           (do
-                            (set fl_hb (bytes.new (add hcount (const u64 16))))
+                            (if (le fl_hb (const i64 0))
+                              (do
+                                (set fl_hb (bytes.new (const u64 128)))
+                                (call st_set_handle h (const u64 33) fl_hb))
+                              (do
+                                (let trf (bytes.truncate fl_hb (const u64 0)))
+                                (drop trf)))
                             (let zz (const u64 0))
                             (while (lt zz hcount)
                               (do
                                 (let az (bytes.append_u8 fl_hb (const u32 0)))
                                 (drop az)
-                                (set zz (add zz (const u64 1))))))
+                                (set zz (add zz (const u64 1)))))
+                            (set fh_used (const bool true)))
                           (do))
                         (let a1 (bytes.append_u8 fl_hb (const u32 1)))
                         (drop a1))
                       (do
-                        (if (ne fl_hb (const i64 0))
+                        (if fh_used
                           (do
                             (let a0 (bytes.append_u8 fl_hb (const u32 0)))
                             (drop a0))
@@ -892,16 +905,13 @@
     (if (ne err (const u64 0))
       (do
         (vec.clear_u32 spans)
-        (if (ne fl_hb (const i64 0)) (do (bytes.free fl_hb)) (do))
         (call dec_mark_bad h err)
         (return (make qpack_result (field status (call qp_err)) (field err err)
                   (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)) (field hflags "")))) (do))
     (let body (bytes.as_string hb (const u64 0) (bytes.len hb)))
     (let hflags "")
-    (if (ne fl_hb (const i64 0))
-      (do
-        (set hflags (bytes.to_string fl_hb))
-        (bytes.free fl_hb))
+    (if fh_used
+      (do (set hflags (bytes.as_string fl_hb (const u64 0) (bytes.len fl_hb))))
       (do))
     (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
               (field body body) (field hdr_count hcount) (field ric ric) (field hflags hflags))))
@@ -1231,7 +1241,7 @@
     (if (ge rel cnt) (do (return (call es_err))) (do))
     (let head (call mem_get_u32 base (const u64 9)))
     (let li (sub (sub cnt rel) (const u64 1)))
-    (let ep (add (const u64 34) (mul (add head li) (const u64 10))))
+    (let ep (add (const u64 36) (mul (add head li) (const u64 10))))
     (let flag (call mem_get_u32 base (add ep (const u64 9))))
     (let npin (cast wrap i64 (call mem_get_u64 base ep)))
     (let vpin (cast wrap i64 (call mem_get_u64 base (add ep (const u64 2)))))

@@ -1474,14 +1474,22 @@ def test_conn_internal_qpack_encoder(c):
     # Invalid decoder-stream instructions remain connection errors (514).
     for bad, label in ((b"\x03\x00", "zero increment"),
                        (b"\x03\x02", "increment past insert count"),
-                       (b"\x03\x85", "ack unknown stream"),
-                       (b"\x03\x45", "cancel unknown stream")):
+                       (b"\x03\x85", "ack unknown stream")):
         cb = c.conn_new(1, 4096, 10, U64MAX)
         assert c.conn_recv(cb, 2, settings).status == 0
         assert c.conn_qenc_insert_literal(cb, b"x-repro", b"value") == 0
         r = c.conn_recv(cb, 6, bad)
         assert r.status == 1 and r.err == 514 and r.consumed == 0, (label, r)
         c.lib.anhttp3_conn_free(cb)
+    # Stream Cancellation for a stream with no outstanding sections is
+    # ignored (RFC 9204 section 4.4.2 has no error requirement; nghttp3
+    # nghttp3_qpack_encoder_cancel_stream also returns 0 for unknown streams).
+    cb = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(cb, 2, settings).status == 0
+    assert c.conn_qenc_insert_literal(cb, b"x-repro", b"value") == 0
+    r = c.conn_recv(cb, 6, b"\x03\x45")
+    assert r.status == 0 and r.err == 0 and r.consumed == 2, r
+    c.lib.anhttp3_conn_free(cb)
     # After known_received reaches insert_count, another increment is invalid.
     cb = c.conn_new(1, 4096, 10, U64MAX)
     assert c.conn_recv(cb, 2, settings).status == 0

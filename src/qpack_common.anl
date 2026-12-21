@@ -182,7 +182,7 @@
     (ret u64)
     (effects alloc)
     (let idx (add (call dt_head h) logical))
-    (return (add (const u64 34) (mul idx (const u64 10)))))
+    (return (add (const u64 36) (mul idx (const u64 10)))))
 
 
 
@@ -257,11 +257,11 @@
     (let words (mul cnt (const u64 10)))
     (if (gt cnt (const u64 0))
       (do
-        (let ok (vec.copy_within_u32 h (const u64 34)
-                   (add (const u64 34) (mul head (const u64 10))) words))
+        (let ok (vec.copy_within_u32 h (const u64 36)
+                   (add (const u64 36) (mul head (const u64 10))) words))
         (drop ok))
       (do))
-    (let sl (vec.set_len_u32 h (add (const u64 34) words)))
+    (let sl (vec.set_len_u32 h (add (const u64 36) words)))
     (drop sl)
     (call st_set h (const u64 9) (const u64 0))
     (return (const unit)))
@@ -277,7 +277,7 @@
     (let oldest_abs (sub ic cnt))
     (if (ge oldest_abs min_abs) (do (return (const bool false))) (do))
     (let head (call dt_head h))
-    (let p (add (const u64 34) (mul head (const u64 10))))
+    (let p (add (const u64 36) (mul head (const u64 10))))
     (let esize (call st_get h (add p (const u64 8))))
     (call dt_unpin_entry h p)
     (let bytes (call dt_bytes h))
@@ -294,7 +294,7 @@
     (drop sb)
     (if (eq cnt2 (const u64 0))
       (do
-        (let sl (vec.set_len_u32 h (const u64 34)))
+        (let sl (vec.set_len_u32 h (const u64 36)))
         (drop sl))
       (do
         (if (gt head2 (const u64 128))
@@ -330,7 +330,7 @@
                 (if (ge oldest min_abs)
                   (do (set ok (const bool false)) (set go (const bool false)))
                   (do
-                    (let pw (add (const u64 34) (mul head (const u64 10))))
+                    (let pw (add (const u64 36) (mul head (const u64 10))))
                     (let esize (call mem_get_u32 base (add pw (const u64 8))))
                     (let npin (bor (call mem_get_u32 base pw)
                                    (shl (call mem_get_u32 base (add pw (const u64 1))) (const u64 32))))
@@ -372,7 +372,7 @@
     (call mem_set_u32 base (const u64 9) head)
     (call mem_set_u64 base (const u64 6) bytes)
     (if (eq cnt (const u64 0))
-      (do (let sl (vec.set_len_u32 h (const u64 34))) (drop sl))
+      (do (let sl (vec.set_len_u32 h (const u64 36))) (drop sl))
       (do
         (if (gt head (const u64 128))
           (do (call dt_compact h)) (do))))
@@ -389,7 +389,7 @@
     (let head (call st_get h (const u64 9)))
     (let cnt (call st_get h (const u64 8)))
     (let idx (add head cnt))
-    (let pos (add (const u64 34) (mul idx (const u64 10))))
+    (let pos (add (const u64 36) (mul idx (const u64 10))))
     (let need_len (add pos (const u64 10)))
     (let setok (vec.set_len_u32 h need_len))
     (if (not setok)
