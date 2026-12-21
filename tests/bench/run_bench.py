@@ -22,23 +22,32 @@ TOOLS = [
     ("anhttp3_baseline", "BENCH_ANHTTP3_BASELINE", ["build", "bench_anhttp3_baseline"], []),
 ]
 
+# (workload, iterations, nghttp3 reference supported)
 WORKLOADS = [
-    ("qpack_decode_browser", 4000),
-    ("qpack_decode_100", 400),
-    ("qpack_encode_browser", 4000),
-    ("qpack_encode_100", 400),
-    ("huffman_decode", 1000),
-    ("qpack_blocked_stream", 512),
-    ("qpack_encoder_stream", 140),
-    ("frame_parse_stream", 200),
-    ("request_stream", 5000),
-    ("data_stream", 4),
+    ("qpack_decode_browser", 4000, True),
+    ("qpack_decode_100", 400, True),
+    ("qpack_encode_browser", 4000, True),
+    ("qpack_encode_100", 400, True),
+    ("huffman_decode", 1000, True),
+    ("qpack_blocked_stream", 512, True),
+    ("qpack_encoder_stream", 140, True),
+    ("frame_parse_stream", 200, True),
+    ("request_stream", 5000, True),
+    ("data_stream", 4, True),
+    ("qpack_decode_never_index", 400, True),
+    ("qpack_encode_never_index", 400, True),
+    ("submit_request_writev", 200, True),
+    ("submit_response_writev", 200, True),
+    ("graceful_shutdown_drain", 500, True),
+    ("full_request_roundtrip", 100, True),
+    ("push_promise_stream", 200, False),
+    ("datagram_send_recv", 2000, False),
 ]
 
 DATA_BYTES = 16 * 1024 * 1024
 
 
-def run_one(binary, args, pin):
+def run_one(binary, args, pin, is_nghttp3=False):
     cmd = []
     if pin:
         cmd += ["taskset", "-c", os.environ.get("BENCH_CPU", "0")]
@@ -59,15 +68,14 @@ def run_one(binary, args, pin):
     for line in p.stderr.splitlines():
         if line.startswith("MAXRSS_KB "):
             rss_kb = int(line.split()[1])
-    count_it = False
-    for name, iters in WORKLOADS:
-        got_iters, _ = res.get(name, (0, 0))
-        if name == "request_stream":
-            # request_stream reports runs*1000 = 5000, matching the table.
-            pass
+    for name, iters, ref_supported in WORKLOADS:
+        if is_nghttp3 and not ref_supported:
+            continue
+        if name not in res:
+            raise SystemExit("%s: missing workload %s" % (binary, name))
+        got_iters, _ = res[name]
         if got_iters != iters:
             raise SystemExit("%s: %s iters %d != %d" % (binary, name, got_iters, iters))
-        count_it = True
     return res, rss_kb
 
 
@@ -97,16 +105,18 @@ def main():
     # warmup: one run each
     for name in tool_names:
         path, args = tools[name]
-        run_one(path, args, pin)
+        run_one(path, args, pin, name.startswith("nghttp3"))
     for rep in range(repeats):
         for r in range(rounds):
             seq = tool_names if (r + rep) % 2 == 0 else list(reversed(tool_names))
             for name in seq:
                 path, args = tools[name]
-                res, rss_kb = run_one(path, args, pin)
+                res, rss_kb = run_one(path, args, pin, name.startswith("nghttp3"))
                 if rss_kb is not None:
                     rss[name].append(rss_kb / 1024.0)
                 for wname in names:
+                    if wname not in res:
+                        continue
                     iters, ns = res[wname]
                     samples[name][wname].append(ns / iters)
     rows = []
@@ -114,7 +124,10 @@ def main():
         row = {"name": wname}
         for k in tool_names:
             vals = samples[k][wname]
-            row[k] = {"median_ns": statistics.median(vals), "min_ns": min(vals)}
+            if vals:
+                row[k] = {"median_ns": statistics.median(vals), "min_ns": min(vals)}
+            else:
+                row[k] = {"median_ns": None, "min_ns": None}
         rows.append(row)
     print("Runs: %d passes x %d alternating rounds = %d samples per tool/workload, "
           "taskset -c 0%s" % (repeats, rounds, repeats * rounds,
@@ -135,8 +148,8 @@ def main():
         cells = [row["name"]]
         for k in tool_names:
             cells.append(fmt(row, k))
-        cells.append("%.2fx" % (nn / a))
-        cells.append("%.2fx" % (nn / no))
+        cells.append("N/A" if (a is None or nn is None) else "%.2fx" % (nn / a))
+        cells.append("N/A" if (a is None or no is None) else "%.2fx" % (nn / no))
         print("| " + " | ".join(cells) + " |")
     print()
     print("Peak RSS (MiB, median over runs): " + ", ".join(
@@ -149,11 +162,17 @@ def main():
     # stage pass summary
     print("Stage 1 target >=1.20x nghttp3 native per workload, stage 2 >=1.30x:")
     for row in rows:
-        ratio = row["nghttp3_native"]["median_ns"] / row["anhttp3_native"]["median_ns"]
+        a = row["anhttp3_native"]["median_ns"]
+        nn = row["nghttp3_native"]["median_ns"]
+        if a is None or nn is None:
+            print("  %-24s ratio=N/A (no nghttp3 API)" % row["name"])
+            continue
+        ratio = nn / a
         s1 = "pass" if ratio >= 1.20 else "FAIL"
         s2 = "pass" if ratio >= 1.30 else "FAIL"
-        print("  %-24s ratio=%.2fx stage1=%s stage2=%s" % (
-            row["name"], ratio, s1, s2))
+        t2 = "pass" if ratio >= 2.00 else "FAIL"
+        print("  %-24s ratio=%.2fx stage1=%s stage2=%s >=2x=%s" % (
+            row["name"], ratio, s1, s2, t2))
     return 0
 
 

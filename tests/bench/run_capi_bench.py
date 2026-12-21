@@ -27,6 +27,7 @@ WORKLOADS = [
     ("frame_parse_headers", "bench_frame_parse_headers", 10000),
     ("frame_parse_data", "bench_frame_parse_data", 100000),
     ("conn_frame_stream", "bench_conn_frame_stream", 200),
+    ("conn_submit_writev", "bench_conn_submit_writev", 200),
 ]
 
 

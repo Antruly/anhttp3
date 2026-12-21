@@ -306,6 +306,25 @@ static nghttp3_conn *new_server_conn(nghttp3_callbacks *cbs, Counts *counts) {
   return conn;
 }
 
+static nghttp3_conn *new_client_conn(nghttp3_callbacks *cbs, Counts *counts) {
+  nghttp3_settings settings;
+  nghttp3_settings_default(&settings);
+  settings.qpack_max_dtable_capacity = 4096;
+  settings.qpack_blocked_streams = 100;
+  memset(cbs, 0, sizeof(*cbs));
+  cbs->recv_header = cb_recv_header;
+  cbs->recv_data = cb_recv_data;
+  cbs->end_stream = cb_end_stream;
+  nghttp3_conn *conn = NULL;
+  if (nghttp3_conn_client_new(&conn, cbs, &settings, nghttp3_mem_default(),
+                              counts) != 0)
+    exit(2);
+  nghttp3_conn_set_max_concurrent_streams(conn, 1000000);
+  nghttp3_conn_bind_control_stream(conn, 2);
+  nghttp3_conn_bind_qpack_streams(conn, 6, 10);
+  return conn;
+}
+
 static void feed_checked(nghttp3_conn *conn, int64_t sid, const uint8_t *p,
                          size_t len, int fin) {
   nghttp3_ssize n = nghttp3_conn_read_stream2(conn, sid, p, len, fin, 0);
@@ -384,6 +403,223 @@ static void bench_data_stream(const Section *settings, const Section *hdrs,
   report("data_stream", runs, t1 - t0);
 }
 
+
+static uint64_t drain_only(nghttp3_conn *conn) {
+  uint64_t acc = 0;
+  for (int guard = 0; guard < 1024; guard++) {
+    int64_t sid = -1;
+    int fin = 0;
+    nghttp3_vec vec[16];
+    nghttp3_ssize nv = nghttp3_conn_writev_stream(conn, &sid, &fin, vec, 16);
+    if (nv < 0) exit(2);
+    if (sid == -1) break;
+    size_t tot = 0;
+    for (nghttp3_ssize k = 0; k < nv; k++) tot += vec[k].len;
+    if (nghttp3_conn_add_write_offset(conn, sid, tot) != 0) exit(2);
+    acc += tot;
+  }
+  return acc;
+}
+
+static void free_nva(nghttp3_nv *nva) { free(nva); }
+
+static nghttp3_nv *build_nva(const Section *body, const Section *spans,
+                             uint64_t nvlen, uint8_t flags) {
+  nghttp3_nv *nva = (nghttp3_nv *)calloc(nvlen, sizeof(nghttp3_nv));
+  if (!nva) exit(2);
+  for (uint64_t i = 0; i < nvlen; i++) {
+    const uint8_t *s = spans->p + i * 16;
+    uint32_t noff = rd_u32(s), nlen = rd_u32(s + 4);
+    uint32_t voff = rd_u32(s + 8), vlen = rd_u32(s + 12);
+    nva[i].name = body->p + noff;
+    nva[i].value = body->p + voff;
+    nva[i].namelen = nlen;
+    nva[i].valuelen = vlen;
+    nva[i].flags = flags;
+  }
+  return nva;
+}
+
+static uint64_t drain_to_peer(nghttp3_conn *src, nghttp3_conn *dst) {
+  uint64_t acc = 0;
+  for (int guard = 0; guard < 1024; guard++) {
+    int64_t sid = -1;
+    int fin = 0;
+    nghttp3_vec vec[16];
+    nghttp3_ssize nv = nghttp3_conn_writev_stream(src, &sid, &fin, vec, 16);
+    if (nv < 0) { fprintf(stderr, "writev_stream failed %zd\n", nv); exit(2); }
+    if (sid == -1) break;
+    size_t tot = 0;
+    for (nghttp3_ssize k = 0; k < nv; k++) {
+      int last_fin = (fin && k == nv - 1) ? 1 : 0;
+      nghttp3_ssize r = nghttp3_conn_read_stream2(
+          dst, sid, vec[k].base, vec[k].len, last_fin, 0);
+      if (r < 0) {
+        fprintf(stderr, "peer read failed sid=%lld r=%zd\n", (long long)sid, r);
+        exit(2);
+      }
+      tot += vec[k].len;
+    }
+    if (nv == 0 && fin) {
+      nghttp3_ssize r = nghttp3_conn_read_stream2(dst, sid, NULL, 0, 1, 0);
+      if (r < 0) exit(2);
+    }
+    int rv = nghttp3_conn_add_write_offset(src, sid, tot);
+    if (rv != 0) exit(2);
+    acc += tot;
+  }
+  return acc;
+}
+
+static void bench_qpack_encode_never(const char *name, const Section *body,
+                                     const Section *spans, uint64_t nvlen,
+                                     uint64_t iters) {
+  nghttp3_nv *nva = build_nva(body, spans, nvlen, NGHTTP3_NV_FLAG_NEVER_INDEX);
+  nghttp3_qpack_encoder *enc = NULL;
+  if (nghttp3_qpack_encoder_new(&enc, 4096, nghttp3_mem_default()) != 0) exit(2);
+  nghttp3_qpack_encoder_set_max_dtable_capacity(enc, 4096);
+  nghttp3_qpack_encoder_set_max_blocked_streams(enc, 100);
+  nghttp3_qpack_encoder_set_indexing_strat(enc, NGHTTP3_QPACK_INDEXING_STRAT_NONE);
+  nghttp3_buf pbuf, rbuf, ebuf;
+  nghttp3_buf_init(&pbuf); nghttp3_buf_init(&rbuf); nghttp3_buf_init(&ebuf);
+  uint64_t t0 = now_ns();
+  uint64_t acc = 0;
+  for (uint64_t i = 0; i < iters; i++) {
+    int rv = nghttp3_qpack_encoder_encode(enc, &pbuf, &rbuf, &ebuf,
+                                          (int64_t)(i & 3) * 4, nva, nvlen);
+    if (rv != 0) { fprintf(stderr, "never encode failed %d\n", rv); exit(2); }
+    acc += (uint64_t)(nghttp3_buf_len(&pbuf) + nghttp3_buf_len(&rbuf));
+    nghttp3_buf_reset(&pbuf); nghttp3_buf_reset(&rbuf); nghttp3_buf_reset(&ebuf);
+  }
+  uint64_t t1 = now_ns();
+  sink += acc;
+  report(name, iters, t1 - t0);
+  nghttp3_buf_free(&ebuf, nghttp3_mem_default());
+  nghttp3_buf_free(&rbuf, nghttp3_mem_default());
+  nghttp3_buf_free(&pbuf, nghttp3_mem_default());
+  nghttp3_qpack_encoder_del(enc);
+  free_nva(nva);
+}
+
+static void bench_submit_writev(const Section *body, const Section *spans,
+                                uint64_t nvlen, uint64_t iters) {
+  nghttp3_nv *nva = build_nva(body, spans, nvlen, 0);
+  nghttp3_callbacks cbs;
+  Counts counts;
+  memset(&counts, 0, sizeof(counts));
+  nghttp3_conn *conn = new_client_conn(&cbs, &counts);
+  uint64_t t0 = now_ns();
+  uint64_t acc = 0;
+  for (uint64_t i = 0; i < iters; i++) {
+    int64_t sid = (int64_t)i * 4;
+    int rv = nghttp3_conn_submit_request(conn, sid, nva, nvlen, NULL, NULL);
+    if (rv != 0) { fprintf(stderr, "submit_request failed %d\n", rv); exit(2); }
+    acc += drain_only(conn);
+  }
+  nghttp3_conn_del(conn);
+  uint64_t t1 = now_ns();
+  sink += acc;
+  report("submit_request_writev", iters, t1 - t0);
+  free_nva(nva);
+}
+
+static void bench_submit_response(const Section *settings, const Section *hdrs,
+                                  uint64_t iters) {
+  nghttp3_nv resp[1];
+  memset(resp, 0, sizeof(resp));
+  const char *sn = ":status", *sv = "200";
+  resp[0].name = (const uint8_t *)sn;
+  resp[0].value = (const uint8_t *)sv;
+  resp[0].namelen = 7;
+  resp[0].valuelen = 3;
+  nghttp3_callbacks cbs;
+  Counts counts;
+  memset(&counts, 0, sizeof(counts));
+  nghttp3_conn *conn = new_server_conn(&cbs, &counts);
+  feed_checked(conn, 2, settings->p, settings->len, 0);
+  uint64_t t0 = now_ns();
+  uint64_t acc = 0;
+  for (uint64_t i = 0; i < iters; i++) {
+    int64_t sid = (int64_t)i * 4;
+    feed_checked(conn, sid, hdrs->p, hdrs->len, 0);
+    int rv = nghttp3_conn_submit_response(conn, sid, resp, 1, NULL);
+    if (rv != 0) { fprintf(stderr, "submit_response failed %d\n", rv); exit(2); }
+    acc += drain_only(conn);
+  }
+  nghttp3_conn_del(conn);
+  uint64_t t1 = now_ns();
+  sink += acc;
+  report("submit_response_writev", iters, t1 - t0);
+}
+
+static void bench_shutdown_drain(uint64_t iters) {
+  nghttp3_callbacks cbs;
+  uint64_t t0 = now_ns();
+  uint64_t acc = 0;
+  for (uint64_t i = 0; i < iters; i++) {
+    Counts counts;
+    memset(&counts, 0, sizeof(counts));
+    nghttp3_conn *conn = new_server_conn(&cbs, &counts);
+    if (nghttp3_conn_submit_shutdown_notice(conn) != 0) exit(2);
+    if (nghttp3_conn_shutdown(conn) != 0) exit(2);
+    int64_t sid = -1;
+    int fin = 0;
+    for (int guard = 0; guard < 1024; guard++) {
+      nghttp3_vec vec[16];
+      nghttp3_ssize nv = nghttp3_conn_writev_stream(conn, &sid, &fin, vec, 16);
+      if (nv < 0) exit(2);
+      if (sid == -1) break;
+      size_t tot = 0;
+      for (nghttp3_ssize k = 0; k < nv; k++) tot += vec[k].len;
+      if (nghttp3_conn_add_write_offset(conn, sid, tot) != 0) exit(2);
+      acc += tot;
+    }
+    if (!nghttp3_conn_is_drained(conn)) {
+      fprintf(stderr, "nghttp3 not drained after shutdown\n");
+      exit(2);
+    }
+    nghttp3_conn_del(conn);
+  }
+  uint64_t t1 = now_ns();
+  sink += acc;
+  report("graceful_shutdown_drain", iters, t1 - t0);
+}
+
+static void bench_full_roundtrip(const Section *body, const Section *spans,
+                                 uint64_t nvlen, uint64_t iters) {
+  nghttp3_nv *req = build_nva(body, spans, nvlen, 0);
+  nghttp3_nv resp[1];
+  memset(resp, 0, sizeof(resp));
+  const char *sn = ":status", *sv = "200";
+  resp[0].name = (const uint8_t *)sn;
+  resp[0].value = (const uint8_t *)sv;
+  resp[0].namelen = 7;
+  resp[0].valuelen = 3;
+  nghttp3_callbacks cbs;
+  uint64_t t0 = now_ns();
+  uint64_t acc = 0;
+  for (uint64_t i = 0; i < iters; i++) {
+    Counts cc, sc;
+    memset(&cc, 0, sizeof(cc));
+    memset(&sc, 0, sizeof(sc));
+    nghttp3_conn *cli = new_client_conn(&cbs, &cc);
+    nghttp3_conn *srv = new_server_conn(&cbs, &sc);
+    int rv = nghttp3_conn_submit_request(cli, 0, req, nvlen, NULL, NULL);
+    if (rv != 0) { fprintf(stderr, "rt submit req %d\n", rv); exit(2); }
+    uint64_t b1 = drain_to_peer(cli, srv);
+    rv = nghttp3_conn_submit_response(srv, 0, resp, 1, NULL);
+    if (rv != 0) { fprintf(stderr, "rt submit resp %d\n", rv); exit(2); }
+    uint64_t b2 = drain_to_peer(srv, cli);
+    acc += b1 + b2 + sc.headers + sc.end_streams + cc.headers + cc.end_streams;
+    nghttp3_conn_del(cli);
+    nghttp3_conn_del(srv);
+  }
+  uint64_t t1 = now_ns();
+  sink += acc;
+  report("full_request_roundtrip", iters, t1 - t0);
+  free_nva(req);
+}
+
 int main(int argc, char **argv) {
   const char *path = argc > 1 ? argv[1] : "tests/bench/bench_data.bin";
   uint8_t *raw = NULL;
@@ -435,6 +671,12 @@ int main(int argc, char **argv) {
   memset(frame + hn, 0x5a, DATA_BYTES);
   bench_data_stream(&sec[10], &sec[11], frame, frame_len, DATA_BYTES, 4);
   free(frame);
+  bench_qpack_decode("qpack_decode_never_index", &(Section){NULL, 0}, &sec[15], 400);
+  bench_qpack_encode_never("qpack_encode_never_index", &sec[6], &sec[7], 100, 400);
+  bench_submit_writev(&sec[4], &sec[5], 15, 200);
+  bench_submit_response(&sec[10], &sec[11], 200);
+  bench_shutdown_drain(500);
+  bench_full_roundtrip(&sec[4], &sec[5], 15, 100);
   free(raw);
   return 0;
 }

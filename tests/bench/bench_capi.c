@@ -226,6 +226,42 @@ static uint64_t bench_conn_frame_stream(uint64_t iters) {
     return acc;
 }
 
+__attribute__((noinline))
+static uint64_t bench_conn_submit_writev(uint64_t iters) {
+    const Sec *body = &g_sec[4], *spans = &g_sec[5];
+    size_t nfields = spans->n / 16;
+    anhttp3_header hv[32];
+    if (nfields > 32) abort();
+    for (size_t i = 0; i < nfields; i++) {
+        const uint8_t *s = spans->p + i * 16;
+        uint32_t noff = rd32(s), nlen = rd32(s + 4);
+        uint32_t voff = rd32(s + 8), vlen = rd32(s + 12);
+        hv[i].name = body->p + noff;
+        hv[i].name_len = nlen;
+        hv[i].value = body->p + voff;
+        hv[i].value_len = vlen;
+    }
+    uint64_t acc = 0;
+    for (uint64_t i = 0; i < iters; i++) {
+        int64_t conn = anhttp3_conn_new(ANHTTP3_ROLE_CLIENT, 4096, 100,
+                                        UINT64_MAX);
+        if (conn <= 0) abort();
+        if (anhttp3_conn_submit_request(conn, 0, hv, nfields, false,
+                                        UINT64_C(0x1234)) != 0)
+            abort();
+        anhttp3_write_result wr;
+        if (anhttp3_conn_writev_stream(conn, &wr) != 0 || wr.status != 0 ||
+            wr.stream_id != 0 || wr.len == 0 || !wr.data)
+            abort();
+        size_t n = (size_t)wr.len;
+        if (anhttp3_conn_add_write_offset(conn, 0, n) != 0) abort();
+        if (anhttp3_conn_add_ack_offset(conn, 0, n) != 0) abort();
+        acc += n + wr.data[0];
+        anhttp3_conn_free(conn);
+    }
+    return acc;
+}
+
 typedef struct {
     const char *name;
     const char *func;
@@ -249,6 +285,8 @@ static const Workload k_workloads[] = {
      100000},
     {"conn_frame_stream", "bench_conn_frame_stream",
      bench_conn_frame_stream, 200},
+    {"conn_submit_writev", "bench_conn_submit_writev",
+     bench_conn_submit_writev, 200},
 };
 
 int main(int argc, char **argv) {

@@ -106,6 +106,11 @@ def build():
         enc_stream_parts.append(corpus.es_duplicate(0))
     encoder_stream_bench = b"".join(enc_stream_parts)
 
+    never_block = corpus.qblock_prefix(0, 0, 4096)
+    for n, v in fields100:
+        never_block += corpus.fl_lit_literal(n, v, hname=True, hval=True,
+                                             never=True)
+
     sections = [
         es,
         browser_block,
@@ -122,6 +127,7 @@ def build():
         data_frame,
         frame_stream,
         encoder_stream_bench,
+        never_block,
     ]
     out = bytearray()
     out += struct.pack("<I", len(sections))
