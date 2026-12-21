@@ -91,6 +91,245 @@
     (call stream_set c si (const u64 4) (band fl (bitnot bit)))
     (return (const unit)))
 
+  ;; ------------------------------------------------------------------
+  ;; Stream-id hash index (connection header slots 60..61).
+  ;; Table vector layout: word 0 cap (power of 2), word 1 used (live+tomb),
+  ;; word 2 live, word 3 reserved; slots start at word 4 with 2 words each:
+  ;; [key32, slot+1].  slot+1 == 0 is empty, 0xFFFFFFFF is a tombstone.
+  ;; ------------------------------------------------------------------
+  (fn st_hash_key
+    (inline)
+    (params (stream_id u64))
+    (ret u64)
+    (effects)
+    (let lo (band stream_id (const u64 4294967295)))
+    (let hi (shr stream_id (const u64 32)))
+    (let k (band (bxor lo (band (mul hi (const u64 2246822519)) (const u64 4294967295)))
+                 (const u64 4294967295)))
+    (set k (band (mul (bxor k (shr k (const u64 16))) (const u64 2246822519))
+                 (const u64 4294967295)))
+    (set k (band (bxor k (shr k (const u64 13))) (const u64 4294967295)))
+    (return k))
+
+  (fn sth_h
+    (inline)
+    (params (c i64))
+    (ret i64)
+    (effects alloc)
+    (return (call st_get_handle c (const u64 60))))
+
+  (fn sth_new_table
+    (params (cap u64))
+    (ret i64)
+    (effects alloc)
+    (let n (add (const u64 4) (shl cap (const u64 1))))
+    (let h (vec.new_u32 n))
+    (let sl (vec.set_len_u32 h n))
+    (drop sl)
+    (let zf (vec.fill_u32 h (const u64 0) (const u32 0) n))
+    (drop zf)
+    (call st_set h (const u64 0) cap)
+    (return h))
+
+  (fn sth_put_raw
+    (params (h i64) (key u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let cap (call st_get h (const u64 0)))
+    (let mask (sub cap (const u64 1)))
+    (let slot (band key mask))
+    (let done (const bool false))
+    (while (not done)
+      (do
+        (let w (add (const u64 4) (shl slot (const u64 1))))
+        (let cur (call st_get h (add w (const u64 1))))
+        (if (or (eq cur (const u64 0)) (eq cur (const u64 4294967295)))
+          (do
+            (call st_set h w key)
+            (call st_set h (add w (const u64 1)) v)
+            (set done (const bool true)))
+          (do (set slot (band (add slot (const u64 1)) mask))))))
+    (return (const unit)))
+
+  (fn sth_rehash
+    (params (c i64) (newcap u64))
+    (ret unit)
+    (effects alloc)
+    (let old (call sth_h c))
+    (let nh (call sth_new_table newcap))
+    (let n (call conn_stream_count c))
+    (let i (const u64 0))
+    (while (lt i n)
+      (do
+        (let sid (call stream_get64 c i (const u64 0)))
+        (call sth_put_raw nh (call st_hash_key sid) (add i (const u64 1)))
+        (set i (add i (const u64 1)))))
+    (call st_set nh (const u64 1) n)
+    (call st_set nh (const u64 2) n)
+    (if (gt old (const i64 0)) (do (vec.free_u32 old)) (do))
+    (call st_set_handle c (const u64 60) nh)
+    (return (const unit)))
+
+  (fn sth_insert
+    (params (c i64) (stream_id u64) (idx u64))
+    (ret unit)
+    (effects alloc)
+    (let h (call sth_h c))
+    (if (le h (const i64 0))
+      (do
+        (set h (call sth_new_table (const u64 32)))
+        (call st_set_handle c (const u64 60) h))
+      (do))
+    (let cap (call st_get h (const u64 0)))
+    (let used (call st_get h (const u64 1)))
+    (let live (call st_get h (const u64 2)))
+    (if (ge (shl (add used (const u64 1)) (const u64 1)) cap)
+      (do
+        (let newcap (select (ge (shl (add live (const u64 1)) (const u64 1)) cap)
+                       (shl cap (const u64 1)) cap))
+        (call sth_rehash c newcap)
+        (set h (call sth_h c))
+        (set cap (call st_get h (const u64 0)))
+        (set used (call st_get h (const u64 1)))
+        (set live (call st_get h (const u64 2))))
+      (do))
+    (let key (call st_hash_key stream_id))
+    (let mask (sub cap (const u64 1)))
+    (let slot (band key mask))
+    (let first (const u64 18446744073709551615))
+    (let done (const bool false))
+    (while (not done)
+      (do
+        (let w (add (const u64 4) (shl slot (const u64 1))))
+        (let v (call st_get h (add w (const u64 1))))
+        (let is_empty (eq v (const u64 0)))
+        (let is_tomb (eq v (const u64 4294967295)))
+        (if (eq v (const u64 0))
+          (do
+            (let tgt (select (eq first (const u64 18446744073709551615)) slot first))
+            (let tw (add (const u64 4) (shl tgt (const u64 1))))
+            (call st_set h tw key)
+            (call st_set h (add tw (const u64 1)) (add idx (const u64 1)))
+            (if (eq first (const u64 18446744073709551615))
+              (do (call st_set h (const u64 1) (add used (const u64 1))))
+              (do))
+            (call st_set h (const u64 2) (add live (const u64 1)))
+            (set done (const bool true)))
+          (do
+            (if (eq v (const u64 4294967295))
+              (do
+                (if (eq first (const u64 18446744073709551615))
+                  (do (set first slot))
+                  (do))
+                (set slot (band (add slot (const u64 1)) mask)))
+              (do
+                (let same (and (eq (call st_get h w) key)
+                               (eq (call stream_get64 c (sub v (const u64 1)) (const u64 0))
+                                   stream_id)))
+                (if same
+                  (do
+                    (call st_set h (add w (const u64 1)) (add idx (const u64 1)))
+                    (set done (const bool true)))
+                  (do
+                    (set slot (band (add slot (const u64 1)) mask))))))))
+      ))
+    (return (const unit)))
+
+  (fn sth_update
+    (params (c i64) (stream_id u64) (idx u64))
+    (ret unit)
+    (effects alloc)
+    (let h (call sth_h c))
+    (if (le h (const i64 0)) (do (return (const unit))) (do))
+    (let cap (call st_get h (const u64 0)))
+    (let mask (sub cap (const u64 1)))
+    (let key (call st_hash_key stream_id))
+    (let slot (band key mask))
+    (let probes (const u64 0))
+    (let done (const bool false))
+    (while (and (not done) (lt probes cap))
+      (do
+        (let w (add (const u64 4) (shl slot (const u64 1))))
+        (let v (call st_get h (add w (const u64 1))))
+        (if (eq v (const u64 0))
+          (do (set done (const bool true)))
+          (do
+            (if (and (ne v (const u64 4294967295))
+                     (and (eq (call st_get h w) key)
+                          (eq (call stream_get64 c (sub v (const u64 1)) (const u64 0))
+                              stream_id)))
+              (do
+                (call st_set h (add w (const u64 1)) (add idx (const u64 1)))
+                (set done (const bool true)))
+              (do
+                (set slot (band (add slot (const u64 1)) mask))
+                (set probes (add probes (const u64 1)))))))))
+    (return (const unit)))
+
+  (fn sth_delete
+    (params (c i64) (stream_id u64))
+    (ret unit)
+    (effects alloc)
+    (let h (call sth_h c))
+    (if (le h (const i64 0)) (do (return (const unit))) (do))
+    (let cap (call st_get h (const u64 0)))
+    (let mask (sub cap (const u64 1)))
+    (let key (call st_hash_key stream_id))
+    (let slot (band key mask))
+    (let probes (const u64 0))
+    (let done (const bool false))
+    (while (and (not done) (lt probes cap))
+      (do
+        (let w (add (const u64 4) (shl slot (const u64 1))))
+        (let v (call st_get h (add w (const u64 1))))
+        (if (eq v (const u64 0))
+          (do (set done (const bool true)))
+          (do
+            (if (and (ne v (const u64 4294967295))
+                     (and (eq (call st_get h w) key)
+                          (eq (call stream_get64 c (sub v (const u64 1)) (const u64 0))
+                              stream_id)))
+              (do
+                (call st_set h (add w (const u64 1)) (const u64 4294967295))
+                (let live (call st_get h (const u64 2)))
+                (if (gt live (const u64 0))
+                  (do (call st_set h (const u64 2) (sub live (const u64 1))))
+                  (do))
+                (set done (const bool true)))
+              (do
+                (set slot (band (add slot (const u64 1)) mask))
+                (set probes (add probes (const u64 1)))))))))
+    (return (const unit)))
+
+  (fn sth_find
+    (params (c i64) (stream_id u64))
+    (ret u64)
+    (effects alloc)
+    (let h (call sth_h c))
+    (if (le h (const i64 0))
+      (do (return (const u64 18446744073709551615))) (do))
+    (let cap (call st_get h (const u64 0)))
+    (let mask (sub cap (const u64 1)))
+    (let key (call st_hash_key stream_id))
+    (let slot (band key mask))
+    (let probes (const u64 0))
+    (while (lt probes cap)
+      (do
+        (let w (add (const u64 4) (shl slot (const u64 1))))
+        (let v (call st_get h (add w (const u64 1))))
+        (if (eq v (const u64 0))
+          (do (return (const u64 18446744073709551615))) (do))
+        (if (and (ne v (const u64 4294967295))
+                 (eq (call st_get h w) key))
+          (do
+            (let idx (sub v (const u64 1)))
+            (if (eq (call stream_get64 c idx (const u64 0)) stream_id)
+              (do (return idx)) (do)))
+          (do))
+        (set slot (band (add slot (const u64 1)) mask))
+        (set probes (add probes (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
   (fn stream_find
     (inline)
     (doc "Find the active stream record index for stream_id, or U64_MAX.")
@@ -107,6 +346,20 @@
               (do (return (sub cs (const u64 1))))
               (do)))
           (do)))
+      (do))
+    (if (gt (call sth_h c) (const i64 0))
+      (do
+        (let hi (call sth_find c stream_id))
+        (if (ne hi (const u64 18446744073709551615))
+          (do
+            (if (eq (shr stream_id (const u64 32)) (const u64 0))
+              (do
+                (call st_set c (const u64 55) (band stream_id (const u64 4294967295)))
+                (call st_set c (const u64 56) (add hi (const u64 1))))
+              (do (call st_set c (const u64 56) (const u64 0))))
+            (return hi))
+          (do))
+        (return (const u64 18446744073709551615)))
       (do))
     (let n (call conn_stream_count c))
     (let i (const u64 0))
@@ -164,6 +417,7 @@
         (call st_set c (const u64 56) (add si (const u64 1))))
       (do
         (call st_set c (const u64 56) (const u64 0))))
+    (call sth_insert c stream_id si)
     (return si))
 
   (fn stream_remove
@@ -171,10 +425,14 @@
     (params (c i64) (si u64))
     (ret unit)
     (effects alloc)
+    (let removed_sid (call stream_get64 c si (const u64 0)))
     (call stream_buf_reset c si)
     (let n (call conn_stream_count c))
     (if (eq n (const u64 0)) (do (return (const unit))) (do))
     (let last (sub n (const u64 1)))
+    (let moved_sid (if (lt si last)
+                    (call stream_get64 c last (const u64 0))
+                    (const u64 0)))
     (if (lt si last)
       (do
         (let bsrc (call stream_base last))
@@ -186,6 +444,9 @@
     (let oldlen (vec.len_u32 c))
     (call st_set c (const u64 33) last)
     (call st_set c (const u64 56) (const u64 0))
+    (call sth_delete c removed_sid)
+    (if (lt si last)
+      (do (call sth_update c moved_sid si)) (do))
     (if (gt oldlen oldbase)
       (do (return (const unit)))
       (do))
