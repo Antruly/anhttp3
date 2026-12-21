@@ -16,8 +16,9 @@ export ANLANG_CLANG ?= $(VSI)
 
 CPU ?= native
 BUILD := build
+LIBSRC := src/capi.anl $(wildcard src/*.anl) include/anhttp3.h
 
-.PHONY: all prepare check build build-baseline test diff-test split-test oracle bench clean
+.PHONY: all prepare check build build-baseline test diff-test split-test oracle bench lib capi-smoke capi-test bench-capi clean
 
 all: build
 
@@ -26,6 +27,7 @@ prepare:
 
 check:
 	$(ANLANGC) check src/main.anl
+	$(ANLANGC) check src/capi.anl
 	$(ANLANGC) check tests/qpack_test.anl
 	$(ANLANGC) check tests/frame_test.anl
 	$(ANLANGC) check tests/conn_test.anl
@@ -41,6 +43,29 @@ build: prepare
 	$(ANLANGC) build --cpu $(CPU) tests/conn_test.anl -o $(BUILD)/conn_test
 	$(ANLANGC) build --cpu $(CPU) tests/ctest.anl -o $(BUILD)/ctest
 	$(ANLANGC) build --cpu $(CPU) tests/qtest.anl -o $(BUILD)/qtest
+
+lib: $(BUILD)/libanhttp3.so
+
+$(BUILD)/libanhttp3.so: $(LIBSRC) | prepare
+	$(ANLANGC) build --shared --cpu $(CPU) src/capi.anl -o $@
+
+capi-smoke: lib
+	python3 tests/capi_smoke.py
+
+capi-test: capi-smoke
+	@if command -v $(CC) >/dev/null 2>&1; then \
+		$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/capi_c_smoke.c \
+			-L$(BUILD) -lanhttp3 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/capi_c_smoke && \
+		./$(BUILD)/capi_c_smoke; \
+	else \
+		echo "capi-test: C compiler '$(CC)' not found; skipped C smoke"; \
+	fi
+
+bench-capi: lib prepare
+	@[ -s tests/bench/bench_data.bin ] || python3 tests/bench/gen_data.py
+	$(CC) $(BENCH_CFLAGS) -g -Iinclude tests/bench/bench_capi.c \
+		-L$(BUILD) -lanhttp3 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/bench_capi
+	python3 tests/bench/run_capi_bench.py
 
 build-baseline: prepare
 	$(ANLANGC) build --cpu baseline src/main.anl -o $(BUILD)/anhttp3_baseline

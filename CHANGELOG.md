@@ -9,6 +9,25 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- C ABI shared library: `make lib` builds `build/libanhttp3.so` from
+  `src/capi.anl` with public header `include/anhttp3.h` (94 exported
+  `anhttp3_*` symbols): QUIC varint/frame/SETTINGS builders and parser, RFC
+  7541 Huffman codec, QPACK decoder/encoder/pair handles (static/dynamic
+  tables, Huffman, blocked streams/resume/cancel, encoder/decoder streams,
+  encode/decode result handles and header accessors), and a sans-IO HTTP/3
+  connection handle (stream feeds, queued events with header/data/kv accessors,
+  control/QPACK stream drains, frame emitters and send-frame queue). Uses the
+  anjson/anhttp1 caller-buffer contract (size query, `BUFFER_TOO_SMALL` +
+  required length, optional trailing NUL), state-preserving retry for stateful
+  emitters, `error_name`, and documented single-threaded runtime constraints.
+- C ABI tests and microbenchmark: `tests/capi_smoke.py` (ctypes vectors,
+  buffer/invalid-handle checks, corpus parity: 2121/2121 QPACK decoder,
+  885/885 connection and 492/492 encoder cases against the AnLang CLIs),
+  `tests/capi_c_smoke.c` (32 C11 checks), and `make bench-capi`
+  (`tests/bench/bench_capi.c` + `tests/bench/run_capi_bench.py`) over
+  `tests/bench/bench_data.bin` with ns/op and Callgrind Ir/op (not an
+  HttpArena result); `docs/C_API.md` documents ownership/retention, semantics,
+  threading, gaps and results.
 - Reusable-buffer and fast-path APIs: `qpack_dec_resume_into`,
   `qpack_dec_decode_section_into`,
   `qpack_enc_encode_into`, `h3_recv_stream_fast` (semantics-preserving fast

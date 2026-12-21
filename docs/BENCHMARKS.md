@@ -556,6 +556,33 @@ Key changes by area:
   are claimed; the partial clone directories were removed and the reference
   snapshot was left untouched.
 
+## C ABI microbenchmark (not an HttpArena result)
+
+`make bench-capi` builds `tests/bench/bench_capi.c` against
+`build/libanhttp3.so` (`--cpu native`) and runs
+`tests/bench/run_capi_bench.py` over the same `tests/bench/bench_data.bin`
+payloads as the four-column benchmark. It measures C → libanhttp3 C ABI calls,
+including input copies into AnLang buffers, owned result handle allocation/free
+and caller-buffer copies; `qpack_decode_100_copy` also copies all 100 header
+names/values through accessors. 9 pinned rounds (`taskset -c 0`), one shared
+host run (median/min ns per op) and Callgrind Ir per op inside each workload
+helper:
+
+| workload | median ns/op | min ns/op | Ir/op |
+| --- | ---: | ---: | ---: |
+| qpack_decode_browser | 1314.8 | 1306.9 | 11305 |
+| qpack_decode_100 | 13401.5 | 13075.5 | 111661 |
+| qpack_decode_100_copy | 15775.3 | 15231.2 | 138168 |
+| qpack_encode_100 | 10458.2 | 10253.2 | 77815 |
+| qpack_encoder_stream | 5185.7 | 5073.8 | 56093 |
+| huffman_decode | 10589.9 | 10403.5 | 51971 |
+| frame_parse_headers | 39.8 | 38.8 | 473 |
+| frame_parse_data | 38.5 | 37.8 | 454 |
+| conn_frame_stream | 4411.5 | 4307.3 | 49728 |
+
+These are C ABI microbenchmarks, not HttpArena end-to-end results; no
+libuvcpp/HttpArena benchmark was run. See `docs/C_API.md` for details.
+
 ## Reproducing
 
 ```sh
@@ -566,4 +593,7 @@ make oracle
 make build-bench
 ROUNDS=15 REPEATS=3 ./tests/bench/run_bench.sh
 # Override the core for local experiments: BENCH_CPU=5 ...
+make lib
+make capi-test
+make bench-capi
 ```
