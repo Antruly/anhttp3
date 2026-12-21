@@ -4,10 +4,14 @@
 Runs every binary REATS x ROUNDS times, pinned with `taskset -c 0`, and
 reports median/min ns per operation plus peak RSS (from /usr/bin/time).
 """
+import csv
+import json
 import os
+import platform
 import statistics
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA = os.path.join(ROOT, "tests", "bench", "bench_data.bin")
@@ -102,6 +106,8 @@ def main():
     names = [w[0] for w in WORKLOADS]
     samples = {k: {n: [] for n in names} for k in tool_names}
     rss = {k: [] for k in tool_names}
+    raw_rows = []
+    raw_rss = []
     # warmup: one run each
     for name in tool_names:
         path, args = tools[name]
@@ -114,11 +120,18 @@ def main():
                 res, rss_kb = run_one(path, args, pin, name.startswith("nghttp3"))
                 if rss_kb is not None:
                     rss[name].append(rss_kb / 1024.0)
+                if rss_kb is not None:
+                    raw_rss.append({"rep": rep, "round": r, "tool": name,
+                                    "rss_mib": rss_kb / 1024.0})
                 for wname in names:
                     if wname not in res:
                         continue
                     iters, ns = res[wname]
                     samples[name][wname].append(ns / iters)
+                    raw_rows.append({"tool": name, "workload": wname,
+                                     "rep": rep, "round": r,
+                                     "iters": iters, "ns_total": ns,
+                                     "ns_per_op": ns / iters})
     rows = []
     for wname in names:
         row = {"name": wname}
@@ -173,6 +186,64 @@ def main():
         t2 = "pass" if ratio >= 2.00 else "FAIL"
         print("  %-24s ratio=%.2fx stage1=%s stage2=%s >=2x=%s" % (
             row["name"], ratio, s1, s2, t2))
+
+    json_out = os.environ.get("BENCH_JSON_OUT", "")
+    csv_out = os.environ.get("BENCH_CSV_OUT", "")
+    rss_csv_out = os.environ.get("BENCH_RSS_CSV_OUT", "")
+    if json_out:
+        payload = {
+            "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "host": {
+                "loadavg": list(os.getloadavg()),
+                "cpu_count": os.cpu_count(),
+                "platform": platform.platform(),
+            },
+            "protocol": {
+                "repeats": repeats,
+                "rounds": rounds,
+                "samples_per_tool_workload": repeats * rounds,
+                "pin": pin,
+                "taskset_cpu": os.environ.get("BENCH_CPU", "0") if pin else None,
+                "binary_args": {k: [v[0]] + v[1] for k, v in tools.items()},
+            },
+            "workloads": {n: it for n, it, _ in WORKLOADS},
+            "data_bytes": DATA_BYTES,
+            "results": {
+                row["name"]: {
+                    k: {
+                        "median_ns": row[k]["median_ns"],
+                        "min_ns": row[k]["min_ns"],
+                        "samples_ns": samples[k][row["name"]],
+                    } for k in tool_names
+                } for row in rows
+            },
+            "rss_mib": {
+                k: {
+                    "median": statistics.median(rss[k]),
+                    "min": min(rss[k]),
+                    "max": max(rss[k]),
+                    "samples": rss[k],
+                } for k in tool_names if rss[k]
+            },
+            "raw_samples": raw_rows,
+            "raw_rss": raw_rss,
+        }
+        with open(json_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+    if csv_out:
+        with open(csv_out, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "tool", "workload", "rep", "round", "iters", "ns_total",
+                "ns_per_op"])
+            w.writeheader()
+            for row in raw_rows:
+                w.writerow(row)
+    if rss_csv_out:
+        with open(rss_csv_out, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=["rep", "round", "tool", "rss_mib"])
+            w.writeheader()
+            for row in raw_rss:
+                w.writerow(row)
     return 0
 
 

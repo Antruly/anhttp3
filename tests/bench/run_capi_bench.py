@@ -5,12 +5,16 @@ Runs build/bench_capi over the shared tests/bench/bench_data.bin payloads,
 reports median/min ns per operation and, when valgrind/callgrind is
 available, Callgrind Ir per operation measured inside each workload helper.
 """
+import csv
+import json
 import os
+import platform
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BENCH = os.environ.get("BENCH_CAPI", os.path.join(ROOT, "build", "bench_capi"))
@@ -110,6 +114,37 @@ def main():
         print("| %s | %.1f | %.1f | %s |" % (
             name, statistics.median(vals), min(vals),
             "-" if ir is None else "%.0f" % ir))
+    json_out = os.environ.get("CAPI_JSON_OUT", "")
+    csv_out = os.environ.get("CAPI_CSV_OUT", "")
+    if json_out:
+        payload = {
+            "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "host": {
+                "loadavg": list(os.getloadavg()),
+                "cpu_count": os.cpu_count(),
+                "platform": platform.platform(),
+            },
+            "rounds": rounds,
+            "pin": bool(pin),
+            "taskset_cpu": os.environ.get("BENCH_CPU", "0") if pin else None,
+            "results": {
+                name: {
+                    "median_ns": statistics.median(samples[name]),
+                    "min_ns": min(samples[name]),
+                    "samples_ns": samples[name],
+                    "ir_per_op": irs[name],
+                } for name in names
+            },
+        }
+        with open(json_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+    if csv_out:
+        with open(csv_out, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=["round", "workload", "ns_per_op"])
+            w.writeheader()
+            for name in names:
+                for r, v in enumerate(samples[name]):
+                    w.writerow({"round": r, "workload": name, "ns_per_op": v})
     if any(v is None for v in irs.values()):
         print("\nIr: skipped some/all columns (valgrind/callgrind unavailable "
               "or failed)")
