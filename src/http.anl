@@ -115,6 +115,20 @@
         (set i (add i (const u64 1)))))
     (return (const bool true)))
 
+  (fn hx_token_valid
+    (params (v string))
+    (ret bool)
+    (effects)
+    (let n (str.len v))
+    (if (eq n (const u64 0)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (while (lt i n)
+      (do
+        (let c (cast wrap u32 (str.byte_at v i)))
+        (if (not (call hx_is_tchar c)) (do (return (const bool false))) (do))
+        (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
   (fn hx_eq_lit
     (params (s string) (lit string))
     (ret bool)
@@ -336,7 +350,7 @@
               (field err (call err_h3_message_error)) (field keep (const bool false)))))
 
   (fn hv_pseudo_step
-    (params (st hv_state) (is_request bool) (name string) (value string))
+    (params (st hv_state) (is_request bool) (allow_protocol bool) (name string) (value string))
     (ret hv_state)
     (effects alloc)
     (let fl (get st fl))
@@ -411,7 +425,7 @@
       (do))
     (if (call hx_eq_lit name ":protocol")
       (do
-        (if (or (not is_request) (ne (band fl (const u64 128)) (const u64 0)))
+        (if (or (not is_request) (or (not allow_protocol) (or (ne (band fl (const u64 128)) (const u64 0)) (not (call hx_token_valid value)))))
           (do
             (return (call hv_err_state fl cl sc)))
           (do))
@@ -579,9 +593,9 @@
               (field status_code (const u64 0)) (field informational (const bool false))
               (field no_body (const bool false)))))
 
-  (fn http_validate
-    (doc "Validate a decoded HTTP/3 header or trailer list. is_request selects request vs response rules.")
-    (params (is_request bool) (trailers bool) (body string) (spans i64))
+  (fn http_validate_ext
+    (doc "Validate headers/trailers with explicit extended-CONNECT (:protocol) permission.")
+    (params (is_request bool) (trailers bool) (body string) (spans i64) (allow_protocol bool))
     (ret http_msg_info)
     (effects alloc)
     (if trailers
@@ -612,7 +626,7 @@
                 (let base (make hv_state (field fl fl) (field cl cl)
                               (field sc sc) (field err (const u64 0))
                               (field keep (const bool false))))
-                (let ns (call hv_pseudo_step base is_request name value))
+                (let ns (call hv_pseudo_step base is_request allow_protocol name value))
                 (set fl (get ns fl))
                 (set cl (get ns cl))
                 (set sc (get ns sc))
@@ -666,9 +680,10 @@
     (let err2 (const u64 0))
     (if is_request
       (do
-        (if method_connect
+        (if (and method_connect (not seen_protocol))
           (do
-            (if (or (not seen_authority) (or seen_scheme (and (not seen_protocol) seen_path)))
+            ;; plain CONNECT: :authority only, no :scheme/:path
+            (if (or (not seen_authority) (or seen_scheme seen_path))
               (do
                 (set err2 (call err_h3_message_error)))
               (do)))
@@ -680,7 +695,13 @@
                 (if (not (or seen_authority (ne (band fl (const u64 32)) (const u64 0))))
                   (do
                     (set err2 (call err_h3_message_error)))
-                  (do)))))))
+                  (do))))
+            (if (and (eq err2 (const u64 0)) seen_protocol)
+              (do
+                (if (or (not method_connect) (not seen_authority))
+                  (do (set err2 (call err_h3_message_error)))
+                  (do)))
+              (do)))))
       (do
         (if (eq (band fl (const u64 64)) (const u64 0))
           (do
@@ -694,10 +715,6 @@
           (do
             (set err2 (call err_h3_message_error)))
           (do)))
-      (do))
-    (if (and (eq err2 (const u64 0)) (and is_request (and method_connect (and seen_protocol (not seen_authority)))))
-      (do
-        (set err2 (call err_h3_message_error)))
       (do))
     (if (ne err2 (const u64 0))
       (do
@@ -725,4 +742,11 @@
               (field method_head method_head) (field method_connect method_connect)
               (field status_code sc) (field informational informational)
               (field no_body no_body))))
+
+  (fn http_validate
+    (doc "Validate a decoded HTTP/3 header or trailer list. is_request selects request vs response rules.")
+    (params (is_request bool) (trailers bool) (body string) (spans i64))
+    (ret http_msg_info)
+    (effects alloc)
+    (return (call http_validate_ext is_request trailers body spans (const bool true))))
 )

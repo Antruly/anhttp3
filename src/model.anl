@@ -12,8 +12,9 @@
   (fn ft_push_promise (params) (ret u64) (effects) (return (const u64 5)))
   (fn ft_goaway (params) (ret u64) (effects) (return (const u64 7)))
   (fn ft_max_push_id (params) (ret u64) (effects) (return (const u64 13)))
-  (fn ft_priority_update (params) (ret u64) (effects) (return (const u64 987631)))
-  (fn ft_priority_update_push (params) (ret u64) (effects) (return (const u64 987632)))
+  (fn ft_datagram (params) (ret u64) (effects) (return (const u64 48)))
+  (fn ft_priority_update (params) (ret u64) (effects) (return (const u64 984832)))
+  (fn ft_priority_update_push (params) (ret u64) (effects) (return (const u64 984833)))
   (fn ft_origin (params) (ret u64) (effects) (return (const u64 12)))
 
   (fn st_control (params) (ret u64) (effects) (return (const u64 0)))
@@ -75,6 +76,12 @@
   (fn ev_frame (params) (ret i64) (effects) (return (const i64 8)))
   (fn ev_end_stream (params) (ret i64) (effects) (return (const i64 9)))
   (fn ev_stream_closed (params) (ret i64) (effects) (return (const i64 10)))
+  (fn ev_datagram (params) (ret i64) (effects) (return (const i64 11)))
+  (fn ev_origin (params) (ret i64) (effects) (return (const i64 12)))
+  (fn ev_priority_update (params) (ret i64) (effects) (return (const i64 13)))
+  (fn ev_shutdown (params) (ret i64) (effects) (return (const i64 14)))
+  (fn ev_conn_ready (params) (ret i64) (effects) (return (const i64 15)))
+  (fn ev_conn_closed (params) (ret i64) (effects) (return (const i64 16)))
 
   ;; Header event flags
   (fn hf_initial (params) (ret u64) (effects) (return (const u64 0)))
@@ -103,6 +110,14 @@
   (type struct buf_result
     (field ok bool)
     (field data string))
+
+  (type struct write_result
+    (field status i64)        ;; 0 data/fin available, 1 no writable stream
+    (field stream_id u64)
+    (field fin bool)
+    (field data string)       ;; zero-copy view into the outbound queue
+    (field ptr u64)           ;; raw address of data for C ABI borrowing
+    (field len u64))
 
   (type struct u64_result
     (field status i64)
