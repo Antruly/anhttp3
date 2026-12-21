@@ -284,11 +284,13 @@
         (let rok2 (call qv_put_string vh name))
         (return (and rok1 rok2)))))
 
-  (fn enc_qv_put_name_literal_blk
-    (params (hb i64) (name string) (allow_huff bool))
+  (fn enc_qv_put_name_literal_blk_n
+    (params (hb i64) (name string) (allow_huff bool) (never bool))
     (ret bool)
     (effects alloc)
     (let n (str.len name))
+    (let nbase (bor (const u64 32) (select never (const u64 16) (const u64 0))))
+    (let hbase (bor nbase (const u64 8)))
     (if (le hb (const i64 0)) (do (return (const bool false))) (do))
     (if allow_huff
       (do
@@ -309,45 +311,50 @@
                 (let nl (sub (bytes.len hb) (const u64 1)))
                 (let trc (bytes.truncate hb nl))
                 (drop trc)
-                (let w (bytes.set_u8 hb start (cast wrap u32 (bor (const u64 40) hl))))
+                (let w (bytes.set_u8 hb start (cast wrap u32 (bor hbase hl))))
                 (drop w)
                 (return (const bool true)))
               (do
                 (if (lt hl (const u64 135))
                   (do
-                    (let w1 (bytes.set_u8 hb start (const u32 47)))
+                    (let w1 (bytes.set_u8 hb start (cast wrap u32 (bor hbase (const u64 7)))))
                     (let w2 (bytes.set_u8 hb (add start (const u64 1)) (cast wrap u32 (sub hl (const u64 7)))))
                     (drop w1) (drop w2)
                     (return (const bool true)))
                   (do
                     (let tr1 (bytes.truncate hb start))
                     (drop tr1)
-                    (let hok1 (call put_prefixed_int hb (const u32 40) hl (const u64 3)))
+                    (let hok1 (call put_prefixed_int hb (cast wrap u32 hbase) hl (const u64 3)))
                     (if (not hok1) (do (return (const bool false))) (do))
                     (return (call huffman_encode_append hb name (const u64 0) n)))))))
           (do
             (let tr2 (bytes.truncate hb start))
             (drop tr2)
             (if (lt n (const u64 7))
-              (do (let orawh (bytes.append_u8 hb (cast wrap u32 (bor (const u64 32) n)))) (drop orawh))
+              (do (let orawh (bytes.append_u8 hb (cast wrap u32 (bor nbase n)))) (drop orawh))
               (do
                 (if (lt n (const u64 135))
-                  (do (let o2rh (bytes.append2_u8 hb (const u32 39) (cast wrap u32 (sub n (const u64 7))))) (drop o2rh))
+                  (do (let o2rh (bytes.append2_u8 hb (cast wrap u32 (bor nbase (const u64 7))) (cast wrap u32 (sub n (const u64 7))))) (drop o2rh))
                   (do
-                    (let rok1h (call put_prefixed_int hb (const u32 32) n (const u64 3)))
+                    (let rok1h (call put_prefixed_int hb (cast wrap u32 nbase) n (const u64 3)))
                     (if (not rok1h) (do (return (const bool false))) (do))))))
             (return (bytes.append_str hb name)))))
       (do))
     (if (lt n (const u64 7))
-      (do (let oraw (bytes.append_u8 hb (cast wrap u32 (bor (const u64 32) n)))) (drop oraw))
+      (do (let oraw (bytes.append_u8 hb (cast wrap u32 (bor nbase n)))) (drop oraw))
       (do
         (if (lt n (const u64 135))
-          (do (let o2r (bytes.append2_u8 hb (const u32 39) (cast wrap u32 (sub n (const u64 7))))) (drop o2r))
+          (do (let o2r (bytes.append2_u8 hb (cast wrap u32 (bor nbase (const u64 7))) (cast wrap u32 (sub n (const u64 7))))) (drop o2r))
           (do
-            (let rok1 (call put_prefixed_int hb (const u32 32) n (const u64 3)))
+            (let rok1 (call put_prefixed_int hb (cast wrap u32 nbase) n (const u64 3)))
             (if (not rok1) (do (return (const bool false))) (do))))))
     (return (bytes.append_str hb name)))
 
+  (fn enc_qv_put_name_literal_blk
+    (params (hb i64) (name string) (allow_huff bool))
+    (ret bool)
+    (effects alloc)
+    (return (call enc_qv_put_name_literal_blk_n hb name allow_huff (const bool false))))
 
 
   ;; ------------------------------------------------------------------
@@ -492,35 +499,46 @@
         (return (and p_ok1 p_ok2)))))
 
   (fn enc_add_literal_name_static
-    (params (hb i64) (idx u64) (value string) (huff bool))
+    (params (hb i64) (idx u64) (value string) (huff bool) (never bool))
     (ret bool)
     (effects alloc)
+    (let fb (bor (const u64 80) (select never (const u64 32) (const u64 0))))
     (let ok1 (const bool true))
     (if (lt idx (const u64 15))
-      (do (let o1 (bytes.append_u8 hb (cast wrap u32 (bor (const u64 80) idx)))) (drop o1))
+      (do (let o1 (bytes.append_u8 hb (cast wrap u32 (bor fb idx)))) (drop o1))
       (do
         (if (lt idx (const u64 143))
-          (do (let o2 (bytes.append2_u8 hb (const u32 95) (cast wrap u32 (sub idx (const u64 15))))) (drop o2))
-          (do (set ok1 (call put_prefixed_int hb (const u32 80) idx (const u64 4)))))))
+          (do (let o2 (bytes.append2_u8 hb (cast wrap u32 (bor fb (const u64 15))) (cast wrap u32 (sub idx (const u64 15))))) (drop o2))
+          (do (set ok1 (call put_prefixed_int hb (cast wrap u32 fb) idx (const u64 4)))))))
     (let ok2 (call enc_b_put_str hb value huff))
     (return (and ok1 ok2)))
 
   (fn enc_add_literal_literal
-    (params (hb i64) (name string) (value string) (huff bool))
+    (params (hb i64) (name string) (value string) (huff bool) (never bool))
     (ret bool)
     (effects alloc)
-    (let ok1 (call enc_qv_put_name_literal_blk hb name huff))
+    (let ok1 (call enc_qv_put_name_literal_blk_n hb name huff never))
     (let ok2 (call enc_b_put_str hb value huff))
     (return (and ok1 ok2)))
 
   (fn enc_encode_field
     (inline)
     (doc "Encode one field into hb, inserting when auto_insert is on. Returns updated required insert count or U64_MAX on error.")
-    (params (h i64) (hb i64) (stream_id u64) (name string) (value string) (base u64) (ric_in u64) (huff bool) (auto bool) (dcnt u64))
+    (params (h i64) (hb i64) (stream_id u64) (name string) (value string) (base u64) (ric_in u64) (huff bool) (auto bool) (dcnt u64) (never bool))
     (ret u64)
     (effects alloc)
     (let ric ric_in)
     (let sname (call static_lookup_name name))
+    (if never
+      (do
+        (if (ne sname (const u64 18446744073709551615))
+          (do
+            (let nv_ok (call enc_add_literal_name_static hb sname value huff (const bool true)))
+            (if nv_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
+          (do
+            (let nv_lit (call enc_add_literal_literal hb name value huff (const bool true)))
+            (if nv_lit (do (return ric)) (do (return (const u64 18446744073709551615)))))))
+      (do))
     (let sidx (call static_lookup_exact_from sname value))
     (if (ne sidx (const u64 18446744073709551615))
       (do
@@ -583,7 +601,7 @@
       (do))
     (if (ne sname (const u64 18446744073709551615))
       (do
-        (let st_ok (call enc_add_literal_name_static hb sname value huff))
+        (let st_ok (call enc_add_literal_name_static hb sname value huff (const bool false)))
         (if st_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
       (do))
     (let dname (const u64 18446744073709551615))
@@ -600,7 +618,7 @@
             (return (select (gt dn_nric ric) dn_nric ric)))
           (do (return (const u64 18446744073709551615)))))
       (do))
-    (let lit_ok (call enc_add_literal_literal hb name value huff))
+    (let lit_ok (call enc_add_literal_literal hb name value huff (const bool false)))
     (if lit_ok (do (return ric)) (do (return (const u64 18446744073709551615)))))
 
 
@@ -649,10 +667,10 @@
     (return (band (bxor h (shl h (const u64 7))) (const u64 4294967295))))
 
   (fn enc_cache_get
-    (params (cv i64) (name string) (value string) (hh u64) (huff bool))
+    (params (cv i64) (name string) (value string) (hh u64) (huff bool) (never bool))
     (ret i64)
     (effects alloc)
-    (let want (select huff (const u64 3) (const u64 1)))
+    (let want (add (select huff (const u64 3) (const u64 1)) (select never (const u64 4) (const u64 0))))
     (let slot (band hh (const u64 255)))
     (let probes (const u64 0))
     (let res (const i64 0))
@@ -689,11 +707,11 @@
     (return res))
 
   (fn enc_cache_put
-    (params (cv i64) (name string) (value string) (hh u64) (huff bool)
+    (params (cv i64) (name string) (value string) (hh u64) (huff bool) (never bool)
             (src i64) (soff u64) (slen u64))
     (ret unit)
     (effects alloc)
-    (let want (select huff (const u64 3) (const u64 1)))
+    (let want (add (select huff (const u64 3) (const u64 1)) (select never (const u64 4) (const u64 0))))
     (let slot (band hh (const u64 255)))
     (let probes (const u64 0))
     (let found (const bool false))
@@ -742,9 +760,9 @@
     (drop s0) (drop s3) (drop s4) (drop s5) (drop s6) (drop s7)
     (return (const unit)))
 
-  (fn qpack_enc_encode_into
-    (doc "Encode a header list (body + 4-u32 spans) for stream_id into caller-provided bytes buffer out_hb; result.data is a view valid until out_hb is modified.")
-    (params (h i64) (stream_id u64) (body string) (spans i64) (out_hb i64))
+  (fn qpack_enc_encode_into_flags
+    (doc "Encode a header list with optional per-field flags (u32 vec, bit0=never-index) into out_hb.")
+    (params (h i64) (stream_id u64) (body string) (spans i64) (flags_h i64) (out_hb i64))
     (ret encode_result)
     (effects alloc)
     (if (ne (call st_get h (const u64 14)) (const u64 0))
@@ -793,12 +811,20 @@
         (let vlen (cast wrap u64 (vec.get_u32 spans (add off (const u64 3)) (const u32 0))))
         (let name (str.slice body noff nlen))
         (let value (str.slice body voff vlen))
+        (let never0 (const bool false))
+        (if (gt flags_h (const i64 0))
+          (do
+            (let fn (vec.len_u32 flags_h))
+            (if (lt i fn)
+              (do (set never0 (ne (vec.get_u32 flags_h i (const u32 0)) (const u32 0))))
+              (do)))
+          (do))
         (let hit (const bool false))
         (let hh (const u64 0))
         (if cacheable
           (do
             (set hh (call enc_cache_hash name value))
-            (let eh (call enc_cache_get cv name value hh huff0))
+            (let eh (call enc_cache_get cv name value hh huff0 never0))
             (if (ne eh (const i64 0))
               (do
                 (let elen (bytes.len eh))
@@ -813,11 +839,11 @@
           (do)
           (do
             (let fstart (bytes.len out_hb))
-            (set nr (call enc_encode_field h out_hb stream_id name value base ric huff0 auto0 dcnt0))
+            (set nr (call enc_encode_field h out_hb stream_id name value base ric huff0 auto0 dcnt0 never0))
             (if (and cacheable (ne nr (const u64 18446744073709551615)))
               (do
                 (let fend (bytes.len out_hb))
-                (call enc_cache_put cv name value hh huff0 out_hb fstart (sub fend fstart)))
+                (call enc_cache_put cv name value hh huff0 never0 out_hb fstart (sub fend fstart)))
               (do))))
         (if (eq nr (const u64 18446744073709551615))
           (do (set bad (const bool true)))
@@ -892,6 +918,13 @@
     (return (make encode_result (field ok (const bool true)) (field err (const u64 0))
               (field data block))))
 
+  (fn qpack_enc_encode_into
+    (doc "Encode a header list (body + 4-u32 spans) for stream_id into caller-provided bytes buffer out_hb; result.data is a view valid until out_hb is modified.")
+    (params (h i64) (stream_id u64) (body string) (spans i64) (out_hb i64))
+    (ret encode_result)
+    (effects alloc)
+    (return (call qpack_enc_encode_into_flags h stream_id body spans (const i64 0) out_hb)))
+
   (fn qpack_enc_encode
     (doc "Encode a header list (body + 4-u32 spans) for stream_id. Returns the field section block.")
     (params (h i64) (stream_id u64) (body string) (spans i64))
@@ -901,6 +934,31 @@
     (let hcount (shr n (const u64 2)))
     (let hb (bytes.new (add (const u64 64) (shl hcount (const u64 5)))))
     (let res (call qpack_enc_encode_into h stream_id body spans hb))
+    (let ok (get res ok))
+    (let er (get res err))
+    (let data (get res data))
+    (drop res)
+    (if ok
+      (do
+        (let block (bytes.take_string hb))
+        (bytes.free hb)
+        (return (make encode_result (field ok (const bool true))
+                  (field err (const u64 0)) (field data block))))
+      (do
+        (drop data)
+        (bytes.free hb)
+        (return (make encode_result (field ok (const bool false))
+                  (field err er) (field data ""))))))
+
+  (fn qpack_enc_encode_flags
+    (doc "Encode a header list with per-field flags (u32 vec, bit0=never-index). Returns the field section block.")
+    (params (h i64) (stream_id u64) (body string) (spans i64) (flags_h i64))
+    (ret encode_result)
+    (effects alloc)
+    (let n (vec.len_u32 spans))
+    (let hcount (shr n (const u64 2)))
+    (let hb (bytes.new (add (const u64 64) (shl hcount (const u64 5)))))
+    (let res (call qpack_enc_encode_into_flags h stream_id body spans flags_h hb))
     (let ok (get res ok))
     (let er (get res err))
     (let data (get res data))

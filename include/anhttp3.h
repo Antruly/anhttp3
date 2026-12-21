@@ -183,6 +183,12 @@ typedef struct anhttp3_frame {
     uint64_t header_length;
 } anhttp3_frame;
 
+/* Per-header flags for encode_flags and decoded header accessors. */
+typedef enum anhttp3_nv_flag {
+    ANHTTP3_NV_FLAG_NONE = 0,
+    ANHTTP3_NV_FLAG_NEVER_INDEX = 1
+} anhttp3_nv_flag;
+
 /* Result of feeding a connection stream. status: 0 ok, 1 conn error, 2 stream error. */
 typedef struct anhttp3_recv_result {
     int64_t status;
@@ -269,6 +275,7 @@ int64_t anhttp3_qpack_decode_result_header_name(int64_t result, size_t idx,
 int64_t anhttp3_qpack_decode_result_header_value(int64_t result, size_t idx,
                                                  uint8_t *out, size_t cap,
                                                  size_t *out_len);
+int64_t anhttp3_qpack_decode_result_header_flag(int64_t result, size_t idx);
 
 /* QPACK encoder. Set/insert/duplicate/recv_decoder_stream return 0 on
  * success, an HTTP/3/QPACK error code (positive, e.g. 514) or a negative C
@@ -303,6 +310,11 @@ uint64_t anhttp3_qpack_enc_blocked_streams(int64_t enc);
 int64_t anhttp3_qpack_enc_encode(int64_t enc, uint64_t stream_id,
                                  const anhttp3_header *headers,
                                  size_t header_count);
+int64_t anhttp3_qpack_enc_encode_flags(int64_t enc, uint64_t stream_id,
+                                       const anhttp3_header *headers,
+                                       size_t header_count,
+                                       const uint8_t *flags,
+                                       size_t flag_count);
 int64_t anhttp3_qpack_enc_encode_flat(int64_t enc, uint64_t stream_id,
                                       const uint8_t *body, size_t body_len,
                                       const uint32_t *spans,
@@ -375,6 +387,11 @@ uint64_t anhttp3_conn_qpack_enc_blocked_streams(int64_t conn);
 int64_t anhttp3_conn_encode_headers(int64_t conn, uint64_t stream_id,
                                     const anhttp3_header *headers,
                                     size_t header_count);
+int64_t anhttp3_conn_encode_headers_flags(int64_t conn, uint64_t stream_id,
+                                          const anhttp3_header *headers,
+                                          size_t header_count,
+                                          const uint8_t *flags,
+                                          size_t flag_count);
 int64_t anhttp3_conn_encode_headers_flat(int64_t conn, uint64_t stream_id,
                                          const uint8_t *body, size_t body_len,
                                          const uint32_t *spans,

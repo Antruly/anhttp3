@@ -165,6 +165,13 @@ class Capi:
         L.anhttp3_qpack_enc_encode.argtypes = [
             ctypes.c_int64, ctypes.c_uint64, ctypes.POINTER(Header),
             ctypes.c_size_t]
+        L.anhttp3_qpack_enc_encode_flags.restype = ctypes.c_int64
+        L.anhttp3_qpack_enc_encode_flags.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, ctypes.POINTER(Header),
+            ctypes.c_size_t, u8p, ctypes.c_size_t]
+        L.anhttp3_qpack_decode_result_header_flag.restype = ctypes.c_int64
+        L.anhttp3_qpack_decode_result_header_flag.argtypes = [
+            ctypes.c_int64, ctypes.c_size_t]
         L.anhttp3_qpack_enc_encode_flat.restype = ctypes.c_int64
         L.anhttp3_qpack_enc_encode_flat.argtypes = [
             ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t, u8p,
@@ -473,6 +480,24 @@ class Capi:
                 arr[i].value = (ctypes.cast(vb, u8p) if vb else None)
                 arr[i].value_len = len(v)
             res = self.lib.anhttp3_qpack_enc_encode(enc, sid, arr, len(fields))
+        assert res > 0
+        return res
+
+    def qenc_encode_flags(self, enc, sid, fields, flags):
+        refs = []
+        arr = (Header * len(fields))()
+        for i, (n, v) in enumerate(fields):
+            nb = ctypes.create_string_buffer(n, len(n)) if n else None
+            vb = ctypes.create_string_buffer(v, len(v)) if v else None
+            refs.extend([nb, vb])
+            arr[i].name = (ctypes.cast(nb, u8p) if nb else None)
+            arr[i].name_len = len(n)
+            arr[i].value = (ctypes.cast(vb, u8p) if vb else None)
+            arr[i].value_len = len(v)
+        fb = bytes(flags)
+        fp, fn = self._ptr(fb)
+        res = self.lib.anhttp3_qpack_enc_encode_flags(enc, sid, arr,
+                                                      len(fields), fp, len(fb))
         assert res > 0
         return res
 
@@ -959,6 +984,27 @@ def test_qpack_encoder(c):
         ep.value, ctypes.c_char_p(bad), len(bad)) == 514
     c.lib.anhttp3_qpack_pair_free(dp.value, ep.value)
     c.lib.anhttp3_qpack_pair_free(0, -1)
+    # never-index (N=1) encode + decode flag exposure
+    en = c.lib.anhttp3_qpack_enc_new(0, 0)
+    c.lib.anhttp3_qpack_enc_set_huffman(en, False)
+    res = c.qenc_encode_flags(en, 0, [(b"x-secret", b"token"),
+                                      (b":path", b"/")], [1, 0])
+    st, err, blk = c.qenc_result(res)
+    assert st == 0, (st, err)
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    dn = c.qdec_new(4096, 0)
+    res = c.qdec_decode(dn, 0, blk)
+    assert res > 0
+    st, err, ric, hc, rows = c.qresult_rows(res)
+    assert st == 0 and hc == 2 and rows == [(b"x-secret", b"token"),
+                                            (b":path", b"/")]
+    assert c.lib.anhttp3_qpack_decode_result_header_flag(res, 0) == 1
+    assert c.lib.anhttp3_qpack_decode_result_header_flag(res, 1) == 0
+    assert c.lib.anhttp3_qpack_decode_result_header_flag(res, 9) == -1
+    c.lib.anhttp3_qpack_decode_result_free(res)
+    assert c.qenc_stream(en)[1] == b""  # never-index fields are not inserted
+    c.lib.anhttp3_qpack_dec_free(dn)
+    c.lib.anhttp3_qpack_enc_free(en)
     # invalid encoder args
     assert c.lib.anhttp3_qpack_enc_encode(0, 0, None, 0) == 0
     c.lib.anhttp3_qpack_enc_free(0)

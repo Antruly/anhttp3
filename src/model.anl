@@ -92,7 +92,8 @@
     (field err u64)           ;; HTTP/3 error code on failure
     (field body string)       ;; concatenated decoded field bytes
     (field hdr_count u64)
-    (field ric u64))          ;; required insert count (decoded)
+    (field ric u64)           ;; required insert count (decoded)
+    (field hflags string))    ;; one byte per field: bit0 = never-index (N=1)
 
   (type struct encode_result
     (field ok bool)
@@ -139,7 +140,8 @@
     (field noff u64)
     (field nlen u64)
     (field voff u64)
-    (field vlen u64))
+    (field vlen u64)
+    (field neg u64))          ;; 1 when the field line carried N=1
 
   (type struct h3_drain_stats
     (field events u64)

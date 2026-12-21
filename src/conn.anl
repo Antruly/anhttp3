@@ -35,7 +35,7 @@
   (import "qpack_enc.anl"
     (only qpack_enc_new qpack_enc_free qpack_enc_recv_decoder_stream
           qpack_enc_encoder_stream qpack_enc_set_max_capacity
-          qpack_enc_insert_count qpack_enc_encode_into
+          qpack_enc_insert_count qpack_enc_encode_into qpack_enc_encode_into_flags
           qpack_enc_set_huffman qpack_enc_set_auto_insert
           qpack_enc_insert_literal qpack_enc_insert_name_ref_static
           qpack_enc_insert_name_ref_dynamic qpack_enc_duplicate
@@ -2430,5 +2430,13 @@
     (effects alloc)
     (return (call qpack_enc_encode_into (call c_get_h c (const u64 4))
               stream_id body spans out_hb)))
+
+  (fn h3_conn_qpack_enc_encode_into_flags
+    (doc "Encode a header list with optional per-field flags (u32 vec, bit0=never-index) using the connection internal QPACK encoder.")
+    (params (c i64) (stream_id u64) (body string) (spans i64) (flags_h i64) (out_hb i64))
+    (ret encode_result)
+    (effects alloc)
+    (return (call qpack_enc_encode_into_flags (call c_get_h c (const u64 4))
+              stream_id body spans flags_h out_hb)))
 
 )

@@ -339,12 +339,12 @@
     (return (sub abs base)))
 
   (fn fls_ok
-    (params (npos u64) (noff u64) (nlen u64) (voff u64) (vlen u64))
+    (params (npos u64) (noff u64) (nlen u64) (voff u64) (vlen u64) (neg u64))
     (ret field_line_span)
     (effects)
     (return (make field_line_span (field status (const i64 0)) (field err (const u64 0))
               (field pos npos) (field noff noff) (field nlen nlen)
-              (field voff voff) (field vlen vlen))))
+              (field voff voff) (field vlen vlen) (field neg neg))))
 
   (fn fls_err
     (params (err u64))
@@ -353,7 +353,7 @@
     (return (make field_line_span (field status (const i64 1)) (field err err)
               (field pos (const u64 0)) (field noff (const u64 0))
               (field nlen (const u64 0)) (field voff (const u64 0))
-              (field vlen (const u64 0)))))
+              (field vlen (const u64 0)) (field neg (const u64 0)))))
 
   ;; Read a QPACK string (H bit + 7-bit prefixed length) and append its bytes
   ;; directly to hb. Returns u64_result: status 1 ok with value = next position,
@@ -512,7 +512,7 @@
         (set voff (bytes.len hb))
         (set vlen (str.len (call dt_entry_value h li)))
         (let a4 (bytes.append_str hb (call dt_entry_value h li))) (drop a4)))
-    (return (call fls_ok ipos noff nlen voff vlen)))
+    (return (call fls_ok ipos noff nlen voff vlen (const u64 0))))
 
   (fn dec_one_literal_name_ref
     (params (h i64) (hb i64) (block string) (pos u64) (limit u64) (ric u64) (base u64))
@@ -551,12 +551,14 @@
       (do (return (call fls_err (select (eq verr (const u64 0)) (call err_qpack_decompression) verr)))) (do))
     (let voff (add noff nlen))
     (let vlen (sub (bytes.len hb) voff))
-    (return (call fls_ok vpos noff nlen voff vlen)))
+    (let lneg (select (ne (band b (const u64 32)) (const u64 0)) (const u64 1) (const u64 0)))
+    (return (call fls_ok vpos noff nlen voff vlen lneg)))
 
   (fn dec_one_literal_name
     (params (h i64) (hb i64) (block string) (pos u64) (limit u64))
     (ret field_line_span)
     (effects alloc)
+    (let nfirst (cast wrap u64 (str.byte_at_unchecked block pos)))
     (let noff (bytes.len hb))
     (let nr (call dec_read_name_into hb block pos limit))
     (let nst (get nr status))
@@ -575,7 +577,8 @@
     (if (ne vst (const i64 1))
       (do (return (call fls_err (select (eq verr (const u64 0)) (call err_qpack_decompression) verr)))) (do))
     (let vlen (sub (bytes.len hb) voff))
-    (return (call fls_ok vpos noff nlen voff vlen)))
+    (let nneg (select (ne (band nfirst (const u64 16)) (const u64 0)) (const u64 1) (const u64 0)))
+    (return (call fls_ok vpos noff nlen voff vlen nneg)))
 
   (fn dec_one_postbase_indexed
     (params (h i64) (hb i64) (block string) (pos u64) (limit u64) (ric u64) (base u64))
@@ -597,12 +600,13 @@
     (let voff (bytes.len hb))
     (let vlen (str.len (call dt_entry_value h li)))
     (let a2 (bytes.append_str hb (call dt_entry_value h li))) (drop a2)
-    (return (call fls_ok ipos noff nlen voff vlen)))
+    (return (call fls_ok ipos noff nlen voff vlen (const u64 0))))
 
   (fn dec_one_postbase_name_ref
     (params (h i64) (hb i64) (block string) (pos u64) (limit u64) (ric u64) (base u64))
     (ret field_line_span)
     (effects alloc)
+    (let pbfirst (cast wrap u64 (str.byte_at_unchecked block pos)))
     (let ir (call qpack_read_int block pos limit (const u64 3)))
     (let ist (get ir status))
     (let idx (get ir value))
@@ -626,7 +630,8 @@
       (do (return (call fls_err (select (eq verr (const u64 0)) (call err_qpack_decompression) verr)))) (do))
     (let voff (add noff nlen))
     (let vlen (sub (bytes.len hb) voff))
-    (return (call fls_ok vpos noff nlen voff vlen)))
+    (let pbneg (select (ne (band pbfirst (const u64 8)) (const u64 0)) (const u64 1) (const u64 0)))
+    (return (call fls_ok vpos noff nlen voff vlen pbneg)))
 
   (fn dec_one_field
     (params (h i64) (hb i64) (block string) (pos u64) (limit u64) (ric u64) (base u64))
@@ -652,7 +657,7 @@
                 (let vlen (str.len sval))
                 (let a2 (bytes.append_str hb sval))
                 (drop a2)
-                (return (call fls_ok (add pos (const u64 1)) noff nlen voff vlen)))
+                (return (call fls_ok (add pos (const u64 1)) noff nlen voff vlen (const u64 0))))
               (do (return (call fls_err (call err_qpack_decompression))))))
           (do))
         (return (call dec_one_indexed h hb block pos limit ric base)))
@@ -681,7 +686,8 @@
                   (do))
                 (let lvoff (add lnoff lnlen))
                 (let lvlen (sub (bytes.len hb) lvoff))
-                (return (call fls_ok lvpos lnoff lnlen lvoff lvlen)))
+                (let lneg (select (ne (band b (const u64 32)) (const u64 0)) (const u64 1) (const u64 0)))
+                (return (call fls_ok lvpos lnoff lnlen lvoff lvlen lneg)))
               (do (return (call fls_err (call err_qpack_decompression))))))
           (do))
         (return (call dec_one_literal_name_ref h hb block pos limit ric base)))
@@ -787,7 +793,7 @@
         (let bc (call dec_bad_code h))
         (return (make qpack_result (field status (call qp_err))
                   (field err (select (eq bc (const u64 0)) (call err_qpack_decompression) bc))
-                  (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0))))) (do))
+                  (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)) (field hflags "")))) (do))
     (let limit (str.len block))
     (let ric (const u64 0))
     (let base (const u64 0))
@@ -827,11 +833,12 @@
           (do
             (return (make qpack_result (field status (call qp_blocked))
                       (field err (const u64 0)) (field body "")
-                      (field hdr_count (const u64 0)) (field ric ric))))
+                      (field hdr_count (const u64 0)) (field ric ric) (field hflags ""))))
           (do)))
       (do))
     (let hcount (const u64 0))
     (let fsize (const u64 0))
+    (let fl_hb (const i64 0))
     (let fmax (call st_get64 h (const u64 16)))
     (while (and (eq err (const u64 0)) (lt pos limit))
       (do
@@ -843,6 +850,7 @@
         (let nlen (get fr nlen))
         (let voff (get fr voff))
         (let vlen (get fr vlen))
+        (let fneg (get fr neg))
         (drop fr)
         (if (ne fst (const i64 0))
           (do (set err ferr))
@@ -855,6 +863,26 @@
                   (do (set err (call err_h3_excessive_load)))
                   (do
                     (set fsize (add fsize addsz))
+                    (if (ne fneg (const u64 0))
+                      (do
+                        (if (eq fl_hb (const i64 0))
+                          (do
+                            (set fl_hb (bytes.new (add hcount (const u64 16))))
+                            (let zz (const u64 0))
+                            (while (lt zz hcount)
+                              (do
+                                (let az (bytes.append_u8 fl_hb (const u32 0)))
+                                (drop az)
+                                (set zz (add zz (const u64 1))))))
+                          (do))
+                        (let a1 (bytes.append_u8 fl_hb (const u32 1)))
+                        (drop a1))
+                      (do
+                        (if (ne fl_hb (const i64 0))
+                          (do
+                            (let a0 (bytes.append_u8 fl_hb (const u32 0)))
+                            (drop a0))
+                          (do))))
                     (set hcount (add hcount (const u64 1)))
                     (set pos fpos)
                     (let spok (vec.append_u32_4 spans (cast wrap u32 noff) (cast wrap u32 nlen) (cast wrap u32 voff) (cast wrap u32 vlen)))
@@ -862,12 +890,19 @@
     (if (ne err (const u64 0))
       (do
         (vec.clear_u32 spans)
+        (if (ne fl_hb (const i64 0)) (do (bytes.free fl_hb)) (do))
         (call dec_mark_bad h err)
         (return (make qpack_result (field status (call qp_err)) (field err err)
-                  (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0))))) (do))
+                  (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)) (field hflags "")))) (do))
     (let body (bytes.as_string hb (const u64 0) (bytes.len hb)))
+    (let hflags "")
+    (if (ne fl_hb (const i64 0))
+      (do
+        (set hflags (bytes.to_string fl_hb))
+        (bytes.free fl_hb))
+      (do))
     (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
-              (field body body) (field hdr_count hcount) (field ric ric))))
+              (field body body) (field hdr_count hcount) (field ric ric) (field hflags hflags))))
 
   ;; ------------------------------------------------------------------
   ;; Decoder public section API with blocked-stream state
@@ -916,12 +951,13 @@
     (let body (get res body))
     (let hc (get res hdr_count))
     (let ric (get res ric))
+    (let hf (get res hflags))
     (drop res)
     (if (eq st (call qp_ok))
       (do
         (if (gt ric (const u64 0)) (do (call dec_emit_ack h stream_id ric)) (do))
         (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
-                  (field body body) (field hdr_count hc) (field ric ric)))) (do))
+                  (field body body) (field hdr_count hc) (field ric ric) (field hflags hf)))) (do))
     (if (eq st (call qp_blocked))
       (do
         (let maxb (call st_get h (const u64 12)))
@@ -931,7 +967,7 @@
             (call dec_mark_bad h (call err_qpack_decompression))
             (return (make qpack_result (field status (call qp_err))
                       (field err (call err_qpack_decompression))
-                      (field body "") (field hdr_count (const u64 0)) (field ric ric))))
+                      (field body "") (field hdr_count (const u64 0)) (field ric ric) (field hflags ""))))
           (do))
         (let pv (call st_get_handle h (const u64 20)))
         (if (eq pv (const i64 0))
@@ -951,10 +987,10 @@
           (do (call st_set h (const u64 13) (add (call st_get h (const u64 13)) (const u64 1))))
           (do))
         (return (make qpack_result (field status (call qp_blocked)) (field err (const u64 0))
-                  (field body "") (field hdr_count (const u64 0)) (field ric ric)))) (do))
+                  (field body "") (field hdr_count (const u64 0)) (field ric ric) (field hflags "")))) (do))
     (call dec_mark_bad h er)
     (return (make qpack_result (field status (call qp_err)) (field err er)
-              (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)))))
+              (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)) (field hflags ""))))
 
   (fn qpack_dec_decode_section
     (doc "Decode a complete QPACK field section from block; appends 4 u32 spans per field to spans.")
@@ -968,17 +1004,18 @@
     (let bodyv (get res body))
     (let hc (get res hdr_count))
     (let ric (get res ric))
+    (let hf (get res hflags))
     (drop res)
     (if (eq st (call qp_ok))
       (do
         (let body (bytes.take_string hb))
         (bytes.free hb)
         (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
-                  (field body body) (field hdr_count hc) (field ric ric)))) (do))
+                  (field body body) (field hdr_count hc) (field ric ric) (field hflags hf)))) (do))
     (drop bodyv)
     (bytes.free hb)
     (return (make qpack_result (field status st) (field err er)
-              (field body "") (field hdr_count hc) (field ric ric))))
+              (field body "") (field hdr_count hc) (field ric ric) (field hflags hf))))
 
   (fn qpack_dec_resume_into
     (doc "Resume decoding a blocked stream section into caller bytes buffer hb; result.body is a view valid until hb is modified.")
@@ -991,7 +1028,7 @@
       (do
         (vec.clear_u32 spans)
         (return (make qpack_result (field status (call qp_err)) (field err (const u64 0))
-                  (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0))))) (do))
+                  (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)) (field hflags "")))) (do))
     (let block (call pending_get pv idx))
     (let res (call dec_decode_block h stream_id block spans hb))
     (let st (get res status))
@@ -999,11 +1036,12 @@
     (let bodyv (get res body))
     (let hc (get res hdr_count))
     (let ric (get res ric))
+    (let hf (get res hflags))
     (drop res)
     (if (eq st (call qp_blocked))
       (do
         (return (make qpack_result (field status (call qp_blocked)) (field err (const u64 0))
-                  (field body "") (field hdr_count (const u64 0)) (field ric ric)))) (do))
+                  (field body "") (field hdr_count (const u64 0)) (field ric ric) (field hflags "")))) (do))
     (call pending_remove pv idx)
     (call st_set h (const u64 13) (sub (call st_get h (const u64 13)) (const u64 1)))
     (if (eq (vec.len_u32 pv) (const u64 0))
@@ -1014,10 +1052,10 @@
         (let body (bytes.as_string hb (const u64 0) (bytes.len hb)))
         (if (gt ric (const u64 0)) (do (call dec_emit_ack h stream_id ric)) (do))
         (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
-                  (field body body) (field hdr_count hc) (field ric ric)))) (do))
+                  (field body body) (field hdr_count hc) (field ric ric) (field hflags hf)))) (do))
     (drop bodyv)
     (return (make qpack_result (field status (call qp_err)) (field err er)
-              (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)))))
+              (field body "") (field hdr_count (const u64 0)) (field ric (const u64 0)) (field hflags hf))))
 
   (fn qpack_dec_resume
     (doc "Resume decoding a blocked stream section. Returns qp_ok, qp_blocked or qp_err (err=0 when no pending section).")
@@ -1031,17 +1069,18 @@
     (let bodyv (get res body))
     (let hc (get res hdr_count))
     (let ric (get res ric))
+    (let hf (get res hflags))
     (drop res)
     (if (eq st (call qp_ok))
       (do
         (let body (bytes.take_string hb))
         (bytes.free hb)
         (return (make qpack_result (field status (call qp_ok)) (field err (const u64 0))
-                  (field body body) (field hdr_count hc) (field ric ric)))) (do))
+                  (field body body) (field hdr_count hc) (field ric ric) (field hflags hf)))) (do))
     (drop bodyv)
     (bytes.free hb)
     (return (make qpack_result (field status st) (field err er)
-              (field body "") (field hdr_count hc) (field ric ric))))
+              (field body "") (field hdr_count hc) (field ric ric) (field hflags hf))))
 
   (fn qpack_dec_cancel_stream
     (doc "Send a Stream Cancellation and discard any pending blocked section for stream_id.")

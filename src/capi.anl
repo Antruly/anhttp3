@@ -29,7 +29,7 @@
           qpack_dec_set_max_field_section_size))
   (import "qpack_enc.anl"
     (only qpack_enc_new qpack_enc_free qpack_enc_encode
-          qpack_enc_encode_into qpack_enc_encoder_stream
+          qpack_enc_encode_into qpack_enc_encode_into_flags qpack_enc_encoder_stream
           qpack_enc_recv_decoder_stream
           qpack_enc_set_huffman qpack_enc_set_base qpack_enc_set_auto_insert
           qpack_enc_insert_literal qpack_enc_insert_name_ref_static
@@ -56,7 +56,7 @@
           h3_conn_qpack_enc_duplicate
           h3_conn_qpack_enc_insert_count h3_conn_qpack_enc_known_received
           h3_conn_qpack_enc_capacity h3_conn_qpack_enc_blocked_streams
-          h3_conn_qpack_enc_encode_into))
+          h3_conn_qpack_enc_encode_into h3_conn_qpack_enc_encode_into_flags))
 
   ;; ------------------------------------------------------------------
   ;; Return codes (kept in sync with include/anhttp3.h)
@@ -818,7 +818,7 @@
   ;; ------------------------------------------------------------------
   ;; QPACK decode result carrier
   ;;   0 status (0 ok, 1 blocked, 2 error), 8 err, 16 ric, 24 header_count,
-  ;;  32 body bytes handle, 40 span vector handle.
+  ;;  32 body bytes handle, 40 span vector handle, 48 header flags handle.
   ;; ------------------------------------------------------------------
 
   (fn decode_result_status_value
@@ -842,14 +842,15 @@
     (return (cast wrap i64 (call carrier_get id (const u64 40)))))
 
   (fn make_decode_result
-    (params (status i64) (err u64) (ric u64) (hc u64) (body i64) (spans i64))
+    (params (status i64) (err u64) (ric u64) (hc u64) (body i64) (spans i64) (flags_h i64))
     (ret i64)
     (effects alloc)
-    (let c (call carrier_new (const u64 48)))
+    (let c (call carrier_new (const u64 56)))
     (if (le c (const i64 0))
       (do
         (if (gt body (const i64 0)) (do (bytes.free body)) (do))
         (if (gt spans (const i64 0)) (do (vec.free_u32 spans)) (do))
+        (if (gt flags_h (const i64 0)) (do (bytes.free flags_h)) (do))
         (return (const i64 0)))
       (do))
     (call carrier_set c (const u64 0) (cast wrap u64 status))
@@ -858,6 +859,7 @@
     (call carrier_set c (const u64 24) hc)
     (call carrier_set c (const u64 32) (cast wrap u64 body))
     (call carrier_set c (const u64 40) (cast wrap u64 spans))
+    (call carrier_set c (const u64 48) (cast wrap u64 flags_h))
     (return c))
 
   (fn make_decode_carrier_into
@@ -868,20 +870,25 @@
     (let er (get r err))
     (let hc (get r hdr_count))
     (let ric (get r ric))
+    (let hstr (get r hflags))
     (let bodyv (get r body))
     (drop bodyv)
     (drop r)
+    (let fh (if (gt (str.len hstr) (const u64 0))
+               (call bytes_from_string hstr)
+               (const i64 0)))
     (if (eq st (call qp_ok))
       (do
         (return (call make_decode_result (call res_ok) (const u64 0)
-                  ric hc outb spans)))
+                  ric hc outb spans fh)))
       (do
         (bytes.free outb)
         (vec.free_u32 spans)
+        (if (gt fh (const i64 0)) (do (bytes.free fh)) (do))
         (let norm (if (eq st (call qp_blocked))
                     (call res_blocked) (call res_error)))
         (return (call make_decode_result norm er ric hc
-                  (const i64 0) (const i64 0))))))
+                  (const i64 0) (const i64 0) (const i64 0))))))
 
   ;; ------------------------------------------------------------------
   ;; QPACK decoder
@@ -1076,8 +1083,10 @@
       (do (return (const unit))) (do))
     (let body (call decode_result_body_handle id))
     (let spans (call decode_result_spans_handle id))
+    (let flags_h (cast wrap i64 (call carrier_get id (const u64 48))))
     (if (gt body (const i64 0)) (do (bytes.free body)) (do))
     (if (gt spans (const i64 0)) (do (vec.free_u32 spans)) (do))
+    (if (gt flags_h (const i64 0)) (do (bytes.free flags_h)) (do))
     (bytes.free id)
     (return (const unit)))
 
@@ -1160,6 +1169,24 @@
     (export c)
     (return (call copy_decode_header_part id idx (const bool true)
               out cap out_len)))
+
+  (fn anhttp3_qpack_decode_result_header_flag
+    (doc "Per-field flags: bit0 = never-index (N=1); -1 for invalid handle/index.")
+    (params (id i64) (idx u64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (if (le id (const i64 0))
+      (do (return (const i64 -1))) (do))
+    (let hc (call carrier_get id (const u64 24)))
+    (if (ge idx hc)
+      (do (return (const i64 -1))) (do))
+    (let flags_h (cast wrap i64 (call carrier_get id (const u64 48))))
+    (if (le flags_h (const i64 0))
+      (do (return (const i64 0))) (do))
+    (if (ge idx (bytes.len flags_h))
+      (do (return (const i64 0))) (do))
+    (return (cast wrap i64 (bytes.get_u8 flags_h idx (const u32 0)))))
 
   ;; ------------------------------------------------------------------
   ;; QPACK encode result carrier
@@ -1508,12 +1535,16 @@
       (do (return (const u64 18446744073709551615))) (do))
     (return total))
 
-  (fn encode_headers_common
+  (fn encode_headers_flags_common
     (params (owner i64) (under i64) (is_conn bool) (stream_id u64)
-            (headers (rawptr u8)) (header_count u64))
+            (headers (rawptr u8)) (header_count u64)
+            (flags (rawptr u8)) (flag_count u64))
     (ret i64)
     (effects alloc)
     (safety unsafe)
+    (if (not (ptr.is_null flags))
+      (do (if (lt flag_count header_count) (do (return (const i64 0))) (do)))
+      (do))
     (let total (call headers_total headers header_count))
     (if (eq total (const u64 18446744073709551615))
       (do (return (const i64 0))) (do))
@@ -1576,12 +1607,42 @@
         (return (const i64 0)))
       (do))
     (let bs (bytes.as_string body (const u64 0) total))
+    (let fv (const i64 0))
+    (if (not (ptr.is_null flags))
+      (do
+        (set fv (vec.new_u32 (add header_count (const u64 4))))
+        (if (le fv (const i64 0))
+          (do
+            (bytes.free body)
+            (bytes.free outb)
+            (vec.free_u32 spans)
+            (return (const i64 0)))
+          (do))
+        (let fi (const u64 0))
+        (let faddr (ptr.to_u64 flags))
+        (while (lt fi header_count)
+          (do
+            (let fb (call ld_u8 faddr fi))
+            (let fp (vec.push_u32 fv (cast wrap u32 (band fb (const u64 1)))))
+            (drop fp)
+            (set fi (add fi (const u64 1))))))
+      (do))
     (let r (if is_conn
-              (call h3_conn_qpack_enc_encode_into under stream_id bs spans outb)
-              (call qpack_enc_encode_into under stream_id bs spans outb)))
+              (call h3_conn_qpack_enc_encode_into_flags under stream_id bs spans fv outb)
+              (call qpack_enc_encode_into_flags under stream_id bs spans fv outb)))
+    (if (gt fv (const i64 0)) (do (vec.free_u32 fv)) (do))
     (let c (call make_encode_carrier_into r outb))
     (vec.free_u32 spans)
     (return c))
+
+  (fn encode_headers_common
+    (params (owner i64) (under i64) (is_conn bool) (stream_id u64)
+            (headers (rawptr u8)) (header_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (return (call encode_headers_flags_common owner under is_conn stream_id
+              headers header_count (ptr.from_u64 u8 (const u64 0)) (const u64 0))))
 
   (fn anhttp3_qpack_enc_encode
     (doc "Encode an array of anhttp3_header descriptors; returns an owned encode result handle.")
@@ -1596,6 +1657,23 @@
       (do (return (const i64 0))) (do))
     (return (call encode_headers_common enc under (const bool false)
               stream_id headers header_count)))
+
+  (fn anhttp3_qpack_enc_encode_flags
+    (doc "Like anhttp3_qpack_enc_encode with per-header flag bytes (bit0 = ANHTTP3_NV_FLAG_NEVER_INDEX).")
+    (params (enc i64) (stream_id u64)
+            (headers (rawptr u8)) (header_count u64)
+            (flags (rawptr u8)) (flag_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under enc))
+    (if (le under (const i64 0))
+      (do (return (const i64 0))) (do))
+    (if (and (ptr.is_null flags) (gt flag_count (const u64 0)))
+      (do (return (const i64 0))) (do))
+    (return (call encode_headers_flags_common enc under (const bool false)
+              stream_id headers header_count flags flag_count)))
 
   (fn encode_headers_flat_common
     (params (owner i64) (under i64) (is_conn bool) (stream_id u64)
@@ -2364,6 +2442,23 @@
       (do (return (const i64 0))) (do))
     (return (call encode_headers_common conn under (const bool true)
               stream_id headers header_count)))
+
+  (fn anhttp3_conn_encode_headers_flags
+    (doc "Like anhttp3_conn_encode_headers with per-header flag bytes (bit0 = ANHTTP3_NV_FLAG_NEVER_INDEX).")
+    (params (conn i64) (stream_id u64)
+            (headers (rawptr u8)) (header_count u64)
+            (flags (rawptr u8)) (flag_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const i64 0))) (do))
+    (if (and (ptr.is_null flags) (gt flag_count (const u64 0)))
+      (do (return (const i64 0))) (do))
+    (return (call encode_headers_flags_common conn under (const bool true)
+              stream_id headers header_count flags flag_count)))
 
   (fn anhttp3_conn_encode_headers_flat
     (doc "Encode concatenated header bytes + 4-u32 spans with the connection internal QPACK encoder; returns an owned encode result handle.")
