@@ -12,7 +12,7 @@
     (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
           qpack_dec_decode_section qpack_dec_decode_section_into
           qpack_dec_resume qpack_dec_blocked
-          qpack_dec_decoder_stream qpack_dec_cancel_stream
+          qpack_dec_decoder_stream qpack_dec_decoder_stream_into qpack_dec_cancel_stream
           qpack_dec_insert_count qpack_dec_blocked_count))
   (import "../src/qpack_enc.anl"
     (only qpack_enc_new qpack_enc_free qpack_enc_encode qpack_enc_encode_into
@@ -305,6 +305,32 @@
     (call qpack_enc_free e)
     (return (const unit)))
 
+  (fn test_decoder_stream_into (params) (ret unit) (effects alloc abort)
+    (let d1 (call qpack_dec_new (const u64 4096) (const u64 100)))
+    (let d2 (call qpack_dec_new (const u64 4096) (const u64 100)))
+    (let es (call hex_decode "3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468"))
+    (let blk (call hex_decode "03811011"))
+    (let sp (vec.new_u32 (const u64 64)))
+    (call assert_eq_u64 (call qpack_dec_recv_encoder_stream d1 es (const u64 0) (str.len es)) (const u64 0))
+    (call assert_eq_u64 (call qpack_dec_recv_encoder_stream d2 es (const u64 0) (str.len es)) (const u64 0))
+    (let r1 (call qpack_dec_decode_section d1 (const u64 300) blk sp))
+    (let r2 (call qpack_dec_decode_section d2 (const u64 300) blk sp))
+    (call assert_eq_u64 (cast wrap u64 (get r1 status)) (cast wrap u64 (call qp_ok)))
+    (call assert_eq_u64 (cast wrap u64 (get r2 status)) (cast wrap u64 (call qp_ok)))
+    (drop r1) (drop r2)
+    (let s1 (call qpack_dec_decoder_stream d1))
+    (let hb (bytes.new (const u64 64)))
+    (let s2 (call qpack_dec_decoder_stream_into d2 hb))
+    (call assert_eq_string (call hex_encode s2) (call hex_encode s1))
+    (call assert_eq_string (call hex_encode s2) "ffad01")
+    (call assert_eq_string (call qpack_dec_decoder_stream_into d2 hb) "")
+    (call assert_eq_u64 (bytes.len hb) (const u64 0))
+    (bytes.free hb)
+    (vec.free_u32 sp)
+    (call qpack_dec_free d1)
+    (call qpack_dec_free d2)
+    (return (const unit)))
+
   (fn test_buffer_reuse_and_cache (params) (ret unit) (effects alloc abort)
     (let d (call qpack_dec_new (const u64 4096) (const u64 100)))
     (let hb (bytes.new (const u64 512)))
@@ -455,6 +481,7 @@
     (call test_decoder_errors)
     (call test_encoder_auto_roundtrip)
     (call test_buffer_reuse_and_cache)
+    (call test_decoder_stream_into)
     (call test_never_index)
     (println "ALL OK")
     (return (const u32 0)))

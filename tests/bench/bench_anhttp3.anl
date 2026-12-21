@@ -9,7 +9,8 @@
   (import "../../src/qpack_dec.anl"
     (only qpack_dec_new qpack_dec_free qpack_dec_recv_encoder_stream
           qpack_dec_decode_section qpack_dec_decode_section_into
-          qpack_dec_resume qpack_dec_resume_into qpack_dec_decoder_stream))
+          qpack_dec_resume qpack_dec_resume_into qpack_dec_decoder_stream
+          qpack_dec_decoder_stream_into))
   (import "../../src/qpack_enc.anl"
     (only qpack_enc_new qpack_enc_free qpack_enc_encode qpack_enc_encode_into
           qpack_enc_encode_into_flags qpack_enc_encoder_stream))
@@ -168,6 +169,7 @@
         (set i (add i (const u64 1)))))
     (let sp (vec.new_u32 (const u64 128)))
     (let rhb (bytes.new (const u64 256)))
+    (let dsb (bytes.new (const u64 64)))
     (let t0 (time.monotonic_ns))
     (let acc (const u64 0))
     (set i (const u64 0))
@@ -186,12 +188,13 @@
         (let hc (get r2 hdr_count))
         (drop r2)
         (if (eq st2 (call qp_ok)) (do (set acc (add acc hc))) (do (abort)))
-        (let ds (call qpack_dec_decoder_stream d))
+        (let ds (call qpack_dec_decoder_stream_into d dsb))
         (drop ds)
         (set i (add i (const u64 1)))))
     (let t1 (time.monotonic_ns))
     (call report "qpack_blocked_stream" iters (sub t1 t0))
     (drop acc)
+    (bytes.free dsb)
     (bytes.free rhb)
     (vec.free_u32 sp)
     (set i (const u64 0))
@@ -294,7 +297,7 @@
     (drop acc)
     (return (const unit)))
 
-  (fn build_data_frame (params) (ret string) (effects alloc)
+  (fn build_data_frame (params) (ret i64) (effects alloc)
     (let hb (bytes.new (const u64 16777221)))
     (let h0 (bytes.append_u8 hb (const u32 0)))
     (let h1 (bytes.append_u8 hb (const u32 129)))
@@ -306,16 +309,15 @@
     (drop sl)
     (let xp (bytes.xor_pattern hb (const u64 5) (const u64 16777216) "0123456789abcdef"))
     (drop xp)
-    (let s (bytes.take_string hb))
-    (bytes.free hb)
-    (return s))
+    (return hb))
 
   (fn run_data_stream
     (params (settings string) (hdr string) (runs u64))
     (ret unit)
     (effects io alloc abort)
-    (let frame (call build_data_frame))
-    (let flen (str.len frame))
+    (let fhb (call build_data_frame))
+    (let flen (bytes.len fhb))
+    (let frame (bytes.as_string fhb (const u64 0) flen))
     (let t0 (time.monotonic_ns))
     (let acc (const u64 0))
     (let r (const u64 0))
@@ -341,6 +343,7 @@
     (let t1 (time.monotonic_ns))
     (call report "data_stream" runs (sub t1 t0))
     (drop acc)
+    (bytes.free fhb)
     (return (const unit)))
 
 
