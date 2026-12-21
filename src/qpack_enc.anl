@@ -51,6 +51,32 @@
     (effects alloc)
     (return (call st_get64 h (const u64 24))))
 
+  (fn enc_pending_vec
+    (inline)
+    (params (h i64))
+    (ret i64)
+    (effects alloc)
+    (let pv (call st_get_handle h (const u64 20)))
+    (if (eq pv (const i64 0))
+      (do
+        (set pv (vec.new_u32 (const u64 8)))
+        (call st_set_handle h (const u64 20) pv))
+      (do))
+    (return pv))
+
+  (fn enc_out_vec
+    (inline)
+    (params (h i64))
+    (ret i64)
+    (effects alloc)
+    (let ov (call st_get_handle h (const u64 22)))
+    (if (eq ov (const i64 0))
+      (do
+        (set ov (vec.new_u32 (const u64 8)))
+        (call st_set_handle h (const u64 22) ov))
+      (do))
+    (return ov))
+
   (fn qpack_enc_new
     (doc "Create a QPACK encoder. max_capacity is the peer's QPACK_MAX_TABLE_CAPACITY; the initial dynamic table capacity is set to it and a capacity instruction is queued.")
     (params (max_capacity u64) (max_blocked u64))
@@ -66,10 +92,8 @@
     (call st_set h (const u64 15) (const u64 0))
     (call st_set64 h (const u64 16) (const u64 18446744073709551615))
     (call st_set64 h (const u64 18) (const u64 0))
-    (let pv (vec.new_u32 (const u64 8)))
-    (call st_set_handle h (const u64 20) pv)
-    (let ov (vec.new_u32 (const u64 8)))
-    (call st_set_handle h (const u64 22) ov)
+    (call st_set_handle h (const u64 20) (const i64 0))
+    (call st_set_handle h (const u64 22) (const i64 0))
     (call st_set64 h (const u64 24) (const u64 0))
     (call st_set h (const u64 26) (const u64 0))
     (call st_set h (const u64 27) (const u64 0))
@@ -77,6 +101,7 @@
     (call st_set_handle h (const u64 30) (const i64 0))
     (if (gt max_capacity (const u64 0))
       (do
+        (let ov (call enc_out_vec h))
         (let ok (call qv_put_int ov (const u64 32) max_capacity (const u64 5)))
         (drop ok))
       (do))
@@ -141,9 +166,9 @@
         (vec.free_u32 cv))
       (do))
     (let pv (call st_get_handle h (const u64 20)))
-    (vec.free_u32 pv)
+    (if (ne pv (const i64 0)) (do (vec.free_u32 pv)) (do))
     (let ov (call st_get_handle h (const u64 22)))
-    (vec.free_u32 ov)
+    (if (ne ov (const i64 0)) (do (vec.free_u32 ov)) (do))
     (call dt_free h)
     (vec.free_u32 h)
     (return (const unit)))
@@ -160,6 +185,7 @@
     (ret u64)
     (effects alloc)
     (let pv (call st_get_handle h (const u64 20)))
+    (if (eq pv (const i64 0)) (do (return (const u64 0))) (do))
     (return (shr (vec.len_u32 pv) (const u64 3))))
 
   (fn qpack_enc_encoder_stream
@@ -168,6 +194,7 @@
     (ret string)
     (effects alloc)
     (let ov (call st_get_handle h (const u64 22)))
+    (if (eq ov (const i64 0)) (do (return "")) (do))
     (return (call qv_take_string ov)))
 
   ;; ------------------------------------------------------------------
@@ -355,7 +382,7 @@
           (do
             (let wok (call dt_evict_one h krc))
             (if (not wok) (do (return (const u64 1))) (do))))))
-    (let ov (call st_get_handle h (const u64 22)))
+    (let ov (call enc_out_vec h))
     (let qok (call qv_put_int ov (const u64 32) cap (const u64 5)))
     (if qok (do (return (const u64 0))) (do (return (const u64 1)))))
 
@@ -367,7 +394,7 @@
     (if (ne (call st_get h (const u64 14)) (const u64 0))
       (do (return (call err_qpack_decoder_stream))) (do))
     (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
-    (let ov (call st_get_handle h (const u64 22)))
+    (let ov (call enc_out_vec h))
     (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
     (let ok1 (call enc_qv_put_name_literal ov name huff))
     (let ok2 (call enc_qv_put_str ov value huff))
@@ -383,7 +410,7 @@
     (if (ge idx (call static_count)) (do (return (const u64 1))) (do))
     (let name (call static_name idx))
     (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
-    (let ov (call st_get_handle h (const u64 22)))
+    (let ov (call enc_out_vec h))
     (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
     (let ok1 (call qv_put_int ov (const u64 192) idx (const u64 6)))
     (let ok2 (call enc_qv_put_str ov value huff))
@@ -400,7 +427,7 @@
     (if (ge rel cnt) (do (return (const u64 1))) (do))
     (let name (call dt_get_name_rel h rel))
     (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
-    (let ov (call st_get_handle h (const u64 22)))
+    (let ov (call enc_out_vec h))
     (let huff (ne (call st_get h (const u64 13)) (const u64 0)))
     (let ok1 (call qv_put_int ov (const u64 128) rel (const u64 6)))
     (let ok2 (call enc_qv_put_str ov value huff))
@@ -418,7 +445,7 @@
     (let name (call dt_get_name_rel h rel))
     (let value (call dt_get_value_rel h rel))
     (if (not (call enc_do_insert h name value)) (do (return (const u64 1))) (do))
-    (let ov (call st_get_handle h (const u64 22)))
+    (let ov (call enc_out_vec h))
     (let ok (call qv_put_int ov (const u64 0) rel (const u64 5)))
     (if ok (do (return (const u64 0))) (do (return (const u64 1)))))
 
@@ -850,7 +877,7 @@
                   (field err (const u64 1)) (field data "")))) (do))
     (if (gt ric (const u64 0))
       (do
-        (let pv (call st_get_handle h (const u64 20)))
+        (let pv (call enc_pending_vec h))
         (let p1 (vec.push_u32 pv (cast wrap u32 (band stream_id (const u64 4294967295)))))
         (let p2 (vec.push_u32 pv (cast wrap u32 (shr stream_id (const u64 32)))))
         (let p3 (vec.push_u32 pv (cast wrap u32 (band ric (const u64 4294967295)))))
@@ -1076,6 +1103,7 @@
     (call st_set64 h (const u64 0) cap)
     (call st_set h (const u64 12)
       (select (gt max_blocked (const u64 4294967295)) (const u64 4294967295) max_blocked))
+    (let oldcap (call dt_capacity h))
     (call st_set64 h (const u64 2) cap)
     (let krc (call st_get64 h (const u64 10)))
     (let go (const bool true))
@@ -1087,7 +1115,8 @@
           (do
             (let eok (call dt_evict_one h krc))
             (if (not eok) (do (return (const u64 1))) (do))))))
-    (let ov (call st_get_handle h (const u64 22)))
+    (if (eq oldcap cap) (do (return (const u64 0))) (do))
+    (let ov (call enc_out_vec h))
     (let qok (call qv_put_int ov (const u64 32) cap (const u64 5)))
     (if qok (do (return (const u64 0))) (do (return (const u64 1)))))
 )
