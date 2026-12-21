@@ -967,10 +967,11 @@ def test_conn(c):
     n2 = ctypes.c_size_t(0)
     rc = c.lib.anhttp3_conn_emit_qpack_enc(cdef, None, 0,
                                            ctypes.byref(n2))
-    # Receiving SETTINGS applied peer capacity 0, which queued a capacity
-    # instruction byte (0x20) in the encoder stream; first emit adds type 0x02.
-    assert rc == BUFFER_TOO_SMALL and n2.value == 2, (rc, n2.value)
-    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc, [cdef])[1] == b"\x02\x20"
+    # Receiving SETTINGS applies peer capacity 0; the encoder starts at
+    # capacity 0, so the no-op capacity update is not queued.  The first emit
+    # still carries the encoder-stream type prefix byte 0x02.
+    assert rc == BUFFER_TOO_SMALL and n2.value == 1, (rc, n2.value)
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc, [cdef])[1] == b"\x02"
     assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc, [cdef])[1] == b""
     rc = c.lib.anhttp3_conn_emit_qpack_dec(cdef, None, 0,
                                            ctypes.byref(n2))
