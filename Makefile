@@ -18,7 +18,7 @@ CPU ?= native
 BUILD := build
 LIBSRC := src/capi.anl $(wildcard src/*.anl) include/anhttp3.h
 
-.PHONY: all prepare check build build-baseline test diff-test split-test oracle bench lib capi-smoke capi-test clean
+.PHONY: all prepare check build build-baseline test diff-test split-test oracle bench lib capi-smoke capi-test bench-capi clean
 
 all: build
 
@@ -60,6 +60,12 @@ capi-test: capi-smoke
 	else \
 		echo "capi-test: C compiler '$(CC)' not found; skipped C smoke"; \
 	fi
+
+bench-capi: lib prepare
+	@[ -s tests/bench/bench_data.bin ] || python3 tests/bench/gen_data.py
+	$(CC) $(BENCH_CFLAGS) -g -Iinclude tests/bench/bench_capi.c \
+		-L$(BUILD) -lanhttp3 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/bench_capi
+	python3 tests/bench/run_capi_bench.py
 
 build-baseline: prepare
 	$(ANLANGC) build --cpu baseline src/main.anl -o $(BUILD)/anhttp3_baseline

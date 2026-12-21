@@ -2,6 +2,9 @@
 """ctypes smoke/compliance test for the anhttp3 C ABI shared library."""
 import ctypes
 import os
+import random
+import struct
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1090,7 +1093,332 @@ def test_conn_blocked_and_encoder_stream(c):
     print("capi_smoke: conn blocked/resume ok")
 
 
+def run_cli_blocks(binary, cases):
+    lines = []
+    for i, (_name, cmds) in enumerate(cases):
+        lines.extend(cmds)
+        lines.append("__capi_case_marker__ %d" % i)
+    p = subprocess.run([binary], input=("\n".join(lines) + "\n").encode(),
+                       capture_output=True, timeout=180)
+    if p.returncode != 0:
+        raise AssertionError("CLI %s exited %d: %s" % (
+            binary, p.returncode, p.stderr.decode(errors="replace")[:400]))
+    blocks = []
+    cur = []
+    for ln in p.stdout.decode(errors="replace").splitlines():
+        if ln == "UNKNOWN":
+            blocks.append([x.rstrip() for x in cur])
+            cur = []
+        else:
+            cur.append(ln)
+    if len(blocks) != len(cases):
+        raise AssertionError("CLI block count %d != %d" % (len(blocks),
+                                                           len(cases)))
+    return blocks
+
+
+def hex_or_dash(b):
+    return b.hex() if b else "-"
+
+
+def fmt_qresult(c, res):
+    st = c.lib.anhttp3_qpack_decode_result_status(res)
+    err = c.lib.anhttp3_qpack_decode_result_err(res)
+    ric = c.lib.anhttp3_qpack_decode_result_ric(res)
+    hc = c.lib.anhttp3_qpack_decode_result_header_count(res)
+    if st == 0:
+        parts = ["OK", str(ric), str(hc)]
+        for i in range(hc):
+            nb = c.qresult_rows_one(res, i, False)
+            vb = c.qresult_rows_one(res, i, True)
+            parts.append(hex_or_dash(nb) + ":" + hex_or_dash(vb))
+        return " ".join(parts)
+    if st == 1:
+        return "BLOCK %d" % ric
+    return "ERR %d" % err
+
+
+def add_qresult_rows_one(c):
+    def one(self, res, i, is_value):
+        fn = (self.lib.anhttp3_qpack_decode_result_header_value if is_value
+              else self.lib.anhttp3_qpack_decode_result_header_name)
+        sz = ctypes.c_size_t(0xDEAD)
+        rc = fn(res, i, None, 0, ctypes.byref(sz))
+        if rc == OK:
+            return b""
+        assert rc == BUFFER_TOO_SMALL and sz.value > 0, (rc, sz.value)
+        buf = ctypes.create_string_buffer(sz.value + 1)
+        rc = fn(res, i, ctypes.cast(buf, u8p), sz.value + 1,
+                ctypes.byref(sz))
+        assert rc == OK and buf.raw[sz.value] == 0
+        return buf.raw[:sz.value]
+    Capi.qresult_rows_one = one
+
+
+def test_qpack_corpus_parity(c):
+    cli = os.environ.get("ANHTTP3_BIN",
+                         os.path.join(ROOT, "build", "anhttp3"))
+    if not os.path.exists(cli):
+        print("capi_smoke: CLI qpack parity skipped (build/anhttp3 missing)")
+        return
+    cases = corpus.qpack_decoder_cases()
+    blocks = run_cli_blocks(cli, cases)
+    handles = {}
+    checked = 0
+    for (name, cmds), want in zip(cases, blocks):
+        got = []
+        for line in cmds:
+            t = line.split()
+            cmd = t[0]
+            if cmd == "qdec_new":
+                h = c.qdec_new(int(t[2]), int(t[3]))
+                assert h > 0
+                handles[int(t[1])] = h
+                got.append("OK")
+            elif cmd == "qdec_free":
+                c.lib.anhttp3_qpack_dec_free(handles.pop(int(t[1])))
+                got.append("OK")
+            elif cmd == "qdec_enc":
+                h = handles[int(t[1])]
+                blk = b"" if t[3] == "-" else bytes.fromhex(t[3])
+                res = c.qdec_decode(h, int(t[2]), blk)
+                assert res > 0
+                got.append(fmt_qresult(c, res))
+                c.lib.anhttp3_qpack_decode_result_free(res)
+            elif cmd == "qdec_resume":
+                h = handles[int(t[1])]
+                res = c.qdec_resume(h, int(t[2]))
+                assert res > 0
+                got.append(fmt_qresult(c, res))
+                c.lib.anhttp3_qpack_decode_result_free(res)
+            elif cmd == "qdec_es":
+                h = handles[int(t[1])]
+                data = b"" if t[2] == "-" else bytes.fromhex(t[2])
+                rc = c.qdec_encoder_stream(h, data)
+                if rc == 0:
+                    got.append("OK %d" % c.lib.anhttp3_qpack_dec_insert_count(h))
+                else:
+                    got.append("ERR %d" % rc)
+            elif cmd == "qdec_ds":
+                h = handles[int(t[1])]
+                rc, ds, n = c.qdec_decoder_stream(h)
+                assert rc == OK
+                got.append("OK " + ds.hex())
+            elif cmd == "qdec_cancel":
+                c.lib.anhttp3_qpack_dec_cancel_stream(handles[int(t[1])],
+                                                      int(t[2]))
+                got.append("OK")
+            elif cmd == "qdec_blocked":
+                h = handles[int(t[1])]
+                got.append("1" if c.lib.anhttp3_qpack_dec_blocked(
+                    h, int(t[2])) else "0")
+            else:
+                raise AssertionError("unhandled qpack command %r" % cmd)
+        got = [x.rstrip() for x in got]
+        assert got == want, (name, got[:6], want[:6])
+        assert not handles
+        checked += 1
+    print("capi_smoke: qpack corpus parity %d/%d cases match CLI" %
+          (checked, len(cases)))
+
+
+def drain_events_fmt(c, h):
+    lines = []
+    n = c.lib.anhttp3_conn_event_count(h)
+    for _ in range(n):
+        typ = c.lib.anhttp3_conn_event_type(h, 0)
+        sid = c.lib.anhttp3_conn_event_stream_id(h, 0)
+        if typ == 1:
+            flags = c.lib.anhttp3_conn_event_flags(h, 0)
+            hc = c.lib.anhttp3_conn_event_hdr_count(h, 0)
+            parts = ["EV", "H", str(sid), str(flags), str(hc)]
+            for j in range(hc):
+                nb = c.conn_event_header(h, 0, j, False)[1]
+                vb = c.conn_event_header(h, 0, j, True)[1]
+                parts.append(hex_or_dash(nb) + ":" + hex_or_dash(vb))
+            lines.append(" ".join(parts))
+        elif typ == 2:
+            data = c.conn_event_data(h, 0)[1]
+            lines.append("EV D %d %s" % (sid, data.hex()))
+        elif typ == 3:
+            kc = c.lib.anhttp3_conn_event_kv_count(h, 0)
+            parts = ["EV", "S"]
+            for j in range(kc):
+                parts.append(str(c.lib.anhttp3_conn_event_kv_id(h, 0, j)))
+                parts.append(str(c.lib.anhttp3_conn_event_kv_value(h, 0, j)))
+            lines.append(" ".join(parts))
+        elif typ == 4:
+            lines.append("EV G %d" % c.lib.anhttp3_conn_event_id(h, 0))
+        elif typ == 5:
+            lines.append("EV M %d" % c.lib.anhttp3_conn_event_id(h, 0))
+        elif typ == 6:
+            lines.append("EV C %d" % c.lib.anhttp3_conn_event_id(h, 0))
+        elif typ == 7:
+            hc = c.lib.anhttp3_conn_event_hdr_count(h, 0)
+            parts = ["EV", "P", str(sid),
+                     str(c.lib.anhttp3_conn_event_id(h, 0)), str(hc)]
+            for j in range(hc):
+                nb = c.conn_event_header(h, 0, j, False)[1]
+                vb = c.conn_event_header(h, 0, j, True)[1]
+                parts.append(hex_or_dash(nb) + ":" + hex_or_dash(vb))
+            lines.append(" ".join(parts))
+        elif typ == 9:
+            lines.append("EV E %d" % sid)
+        c.lib.anhttp3_conn_event_pop(h)
+    return [x.rstrip() for x in lines]
+
+
+def test_conn_corpus_parity(c):
+    cli = os.environ.get("ANHTTP3_CONN_BIN",
+                         os.path.join(ROOT, "build", "anhttp3_conn"))
+    if not os.path.exists(cli):
+        print("capi_smoke: CLI conn parity skipped (build/anhttp3_conn missing)")
+        return
+    cases = corpus.conn_cases()
+    blocks = run_cli_blocks(cli, cases)
+    handles = {}
+    checked = 0
+    for (name, cmds), want in zip(cases, blocks):
+        got = []
+        for line in cmds:
+            t = line.split()
+            cmd = t[0]
+            if cmd == "conn_new":
+                h = c.lib.anhttp3_conn_new(int(t[2]), int(t[3]), int(t[4]),
+                                           int(t[5]))
+                assert h > 0
+                handles[int(t[1])] = h
+                got.append("OK")
+            elif cmd == "conn_free":
+                c.lib.anhttp3_conn_free(handles.pop(int(t[1])))
+                got.append("OK")
+            elif cmd in ("conn_recv", "conn_recv_fin"):
+                h = handles[int(t[1])]
+                data = b"" if t[3] == "-" else bytes.fromhex(t[3])
+                res = Recv()
+                data_ptr = ctypes.c_char_p(data) if data else None
+                rc = c.lib.anhttp3_conn_recv_stream(
+                    h, int(t[2]), data_ptr, len(data),
+                    cmd == "conn_recv_fin",
+                    ctypes.cast(ctypes.byref(res), u8p))
+                assert rc == OK, rc
+                got.append("RES %d %d" % (res.status, res.err))
+                got.extend(drain_events_fmt(c, h))
+            elif cmd == "conn_fin":
+                h = handles[int(t[1])]
+                res = Recv()
+                rc = c.lib.anhttp3_conn_fin_stream(
+                    h, int(t[2]), ctypes.cast(ctypes.byref(res), u8p))
+                assert rc == OK
+                got.append("RES %d %d" % (res.status, res.err))
+                got.extend(drain_events_fmt(c, h))
+            elif cmd == "conn_es":
+                h = handles[int(t[1])]
+                data = b"" if t[2] == "-" else bytes.fromhex(t[2])
+                res = c.conn_recv_enc(h, data)
+                got.append("RES %d %d" % (res.status, res.err))
+                got.extend(drain_events_fmt(c, h))
+            elif cmd == "conn_set_method":
+                h = handles[int(t[1])]
+                assert c.lib.anhttp3_conn_set_request_method(
+                    h, int(t[2]), bool(int(t[3])), bool(int(t[4]))) == OK
+                got.append("OK")
+            elif cmd == "conn_cancel":
+                h = handles[int(t[1])]
+                assert c.lib.anhttp3_conn_cancel_stream(h, int(t[2])) == OK
+                got.append("OK")
+            else:
+                raise AssertionError("unhandled conn command %r" % cmd)
+        got = [x.rstrip() for x in got]
+        assert got == want, (name, got[:8], want[:8])
+        assert not handles
+        checked += 1
+    print("capi_smoke: conn corpus parity %d/%d cases match CLI" %
+          (checked, len(cases)))
+
+
+def test_encoder_parity(c):
+    cli = os.environ.get("ANHTTP3_BIN",
+                         os.path.join(ROOT, "build", "anhttp3"))
+    if not os.path.exists(cli):
+        print("capi_smoke: CLI encoder parity skipped (build/anhttp3 missing)")
+        return
+    rng = random.Random(9204)
+    base_names = [b":method", b":scheme", b":path", b":authority",
+                  b"accept-encoding", b"user-agent", b"cache-control",
+                  b"cookie", b"content-type", b"x-custom", b"x-request-id",
+                  b"custom-key"]
+    base_vals = [b"GET", b"https", b"/", b"/api/v1/items?q=1",
+                 b"example.com", b"gzip, deflate, br", b"application/json",
+                 b"close", b"a=b; c=d", b"1", b"hello world",
+                 b"www.example.com"]
+    fields_cases = [
+        [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"),
+         (b":authority", b"example.com")],
+        [(b":method", b"POST"), (b":path", b"/upload"),
+         (b"content-type", b"application/json"),
+         (b"content-length", b"123"), (b"x-custom", b"a" * 200)],
+        [(b"x-a", b"1"), (b"x-a", b"1"),
+         (b"cookie", b"sid=abc; theme=dark")],
+    ]
+    for _ in range(120):
+        nf = rng.randrange(1, 16)
+        fields = []
+        for _ in range(nf):
+            nm = rng.choice(base_names)
+            vl = rng.choice(base_vals)
+            if rng.random() < 0.5:
+                vl = vl + b"-" + str(rng.randrange(10000)).encode()
+            fields.append((nm, vl))
+        pseudo = [f for f in fields if f[0].startswith(b":")]
+        reg = [f for f in fields if not f[0].startswith(b":")]
+        seen = set()
+        p2 = []
+        for f in pseudo:
+            if f[0] not in seen:
+                seen.add(f[0])
+                p2.append(f)
+        fields_cases.append(p2 + reg)
+    scripts = []
+    meta = []
+    for idx, fields in enumerate(fields_cases):
+        toks = " ".join((n.hex() or "-") + " " + (v.hex() or "-")
+                        for n, v in fields)
+        for huff in (0, 1):
+            for auto in (0, 1):
+                scripts.append(("enc_%d_%d_%d" % (idx, huff, auto), [
+                    "qenc_new 0 4096 10",
+                    "qenc_huff 0 %d" % huff,
+                    "qenc_auto 0 %d" % auto,
+                    "qenc_enc 0 %d %d %s" % (idx * 4, len(fields), toks),
+                    "qenc_stream 0",
+                    "qenc_free 0",
+                ]))
+                meta.append((idx, fields, huff, auto))
+    blocks = run_cli_blocks(cli, scripts)
+    checked = 0
+    for (_name, _cmds), want, (idx, fields, huff, auto) in zip(
+            scripts, blocks, meta):
+        enc = c.lib.anhttp3_qpack_enc_new(4096, 10)
+        assert enc > 0
+        c.lib.anhttp3_qpack_enc_set_huffman(enc, bool(huff))
+        c.lib.anhttp3_qpack_enc_set_auto_insert(enc, bool(auto))
+        res = c.qenc_encode(enc, idx * 4, fields)
+        st, err, blk = c.qenc_result(res)
+        assert st == 0 and err == 0
+        c.lib.anhttp3_qpack_encode_result_free(res)
+        rc, es, n = c.qenc_stream(enc)
+        assert rc == OK
+        got = ["OK", "OK", "OK", "OK " + blk.hex(), "OK " + es.hex(), "OK"]
+        assert got == want, (idx, huff, auto, got[:4], want[:4])
+        c.lib.anhttp3_qpack_enc_free(enc)
+        checked += 1
+    print("capi_smoke: encoder parity %d/%d encode+stream cases match CLI" %
+          (checked, len(scripts)))
+
+
 def main():
+    add_qresult_rows_one(Capi)
     c = Capi(LIB)
     test_varint(c)
     test_frames(c)
@@ -1099,6 +1427,9 @@ def main():
     test_qpack_encoder(c)
     test_conn(c)
     test_conn_blocked_and_encoder_stream(c)
+    test_qpack_corpus_parity(c)
+    test_conn_corpus_parity(c)
+    test_encoder_parity(c)
     print("capi_smoke: ALL OK")
     return 0
 
