@@ -845,7 +845,7 @@
       (do))
     (let hcount (const u64 0))
     (let fsize (const u64 0))
-    (let fl_hb (call st_get_handle h (const u64 33)))
+    (let fl_hb (const i64 0))
     (let fh_used (const bool false))
     (let fmax (call st_get64 h (const u64 16)))
     (while (and (eq err (const u64 0)) (lt pos limit))
@@ -877,8 +877,14 @@
                           (do
                             (if (le fl_hb (const i64 0))
                               (do
-                                (set fl_hb (bytes.new (const u64 128)))
-                                (call st_set_handle h (const u64 33) fl_hb))
+                                (set fl_hb (call st_get_handle h (const u64 33)))
+                                (if (le fl_hb (const i64 0))
+                                  (do
+                                    (set fl_hb (bytes.new (const u64 128)))
+                                    (call st_set_handle h (const u64 33) fl_hb))
+                                  (do
+                                    (let trf0 (bytes.truncate fl_hb (const u64 0)))
+                                    (drop trf0))))
                               (do
                                 (let trf (bytes.truncate fl_hb (const u64 0)))
                                 (drop trf)))
