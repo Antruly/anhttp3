@@ -104,8 +104,9 @@ typedef enum anhttp3_frame_type {
     ANHTTP3_FRAME_GOAWAY = 7,
     ANHTTP3_FRAME_ORIGIN = 12,
     ANHTTP3_FRAME_MAX_PUSH_ID = 13,
-    ANHTTP3_FRAME_PRIORITY_UPDATE = 987631,
-    ANHTTP3_FRAME_PRIORITY_UPDATE_PUSH = 987632
+    ANHTTP3_FRAME_DATAGRAM = 48,
+    ANHTTP3_FRAME_PRIORITY_UPDATE = 984832,
+    ANHTTP3_FRAME_PRIORITY_UPDATE_PUSH = 984833
 } anhttp3_frame_type;
 
 /* Unidirectional stream types (RFC 9114 section 6.2, RFC 9204 section 4.2). */
@@ -136,7 +137,13 @@ typedef enum anhttp3_event_type {
     ANHTTP3_EVENT_PUSH_PROMISE = 7,
     ANHTTP3_EVENT_FRAME = 8,
     ANHTTP3_EVENT_END_STREAM = 9,
-    ANHTTP3_EVENT_STREAM_CLOSED = 10
+    ANHTTP3_EVENT_STREAM_CLOSED = 10,
+    ANHTTP3_EVENT_DATAGRAM = 11,
+    ANHTTP3_EVENT_ORIGIN = 12,
+    ANHTTP3_EVENT_PRIORITY_UPDATE = 13,
+    ANHTTP3_EVENT_SHUTDOWN = 14,
+    ANHTTP3_EVENT_CONN_READY = 15,
+    ANHTTP3_EVENT_CONN_CLOSED = 16
 } anhttp3_event_type;
 
 /* Event HEADERS/PUSH_PROMISE flags. */
@@ -204,6 +211,34 @@ typedef struct anhttp3_header {
     const uint8_t *value;
     size_t value_len;
 } anhttp3_header;
+
+/* Connection lifecycle state (anhttp3_conn_state returns these). */
+typedef enum anhttp3_connection_state {
+    ANHTTP3_CONN_INIT = 0,
+    ANHTTP3_CONN_READY = 1,
+    ANHTTP3_CONN_CLOSING = 2,
+    ANHTTP3_CONN_CLOSED = 3
+} anhttp3_connection_state;
+
+/* Push map state (anhttp3_conn_push_state). */
+typedef enum anhttp3_push_state {
+    ANHTTP3_PUSH_PROMISED = 0,
+    ANHTTP3_PUSH_OPENED = 1,
+    ANHTTP3_PUSH_CLOSED = 2,
+    ANHTTP3_PUSH_CANCELLED = 3
+} anhttp3_push_state;
+
+/* Result of anhttp3_conn_writev_stream. data is borrowed from the
+ * connection outbound queue and is valid until the next queue mutation
+ * (submit/offset advance) or conn free; user_data is the stream user data. */
+typedef struct anhttp3_write_result {
+    int64_t status;        /* 0 data/fin selected, 1 no writable stream, -1 closed */
+    uint64_t stream_id;
+    const uint8_t *data;
+    uint64_t len;
+    uint64_t fin;          /* 0 or 1 */
+    uint64_t user_data;
+} anhttp3_write_result;
 
 /* Library/version and error names. */
 uint64_t anhttp3_abi_version(void);
@@ -455,6 +490,90 @@ int64_t anhttp3_conn_send_headers(int64_t conn, const uint8_t *block,
                                   size_t block_len);
 int64_t anhttp3_conn_send_data(int64_t conn, const uint8_t *data,
                                size_t data_len);
+
+
+/* Lifecycle, outbound submission, push, extension control frames and H3_DATAGRAM.
+ * Functions returning int64_t return 0 on success, negative anhttp3_rc codes for
+ * local errors, or a positive HTTP/3 error code (e.g. 261/264/270) when the
+ * connection rejects the operation per RFC 9114/9204/9220/9297. */
+int64_t anhttp3_conn_set_lifecycle_events(int64_t conn, bool on);
+uint64_t anhttp3_conn_state(int64_t conn);
+bool anhttp3_conn_is_ready(int64_t conn);
+bool anhttp3_conn_is_closed(int64_t conn);
+int64_t anhttp3_conn_close(int64_t conn, uint64_t err_code);
+int64_t anhttp3_conn_set_local_setting(int64_t conn, uint64_t id, uint64_t value);
+uint64_t anhttp3_conn_local_setting(int64_t conn, uint64_t id);
+uint64_t anhttp3_conn_remote_setting(int64_t conn, uint64_t id);
+int64_t anhttp3_conn_submit_request(int64_t conn, uint64_t stream_id,
+                                    const anhttp3_header *headers,
+                                    size_t header_count, bool has_body,
+                                    uint64_t user_data);
+int64_t anhttp3_conn_submit_response(int64_t conn, uint64_t stream_id,
+                                     const anhttp3_header *headers,
+                                     size_t header_count, bool has_body);
+int64_t anhttp3_conn_submit_info(int64_t conn, uint64_t stream_id,
+                                 const anhttp3_header *headers,
+                                 size_t header_count);
+int64_t anhttp3_conn_submit_trailers(int64_t conn, uint64_t stream_id,
+                                     const anhttp3_header *headers,
+                                     size_t header_count);
+int64_t anhttp3_conn_submit_data(int64_t conn, uint64_t stream_id,
+                                 const uint8_t *data, size_t data_len,
+                                 bool fin);
+int64_t anhttp3_conn_end_stream(int64_t conn, uint64_t stream_id);
+int64_t anhttp3_conn_writev_stream(int64_t conn, anhttp3_write_result *out);
+int64_t anhttp3_conn_add_write_offset(int64_t conn, uint64_t stream_id,
+                                      uint64_t n);
+int64_t anhttp3_conn_add_ack_offset(int64_t conn, uint64_t stream_id,
+                                    uint64_t n);
+int64_t anhttp3_conn_update_ack_offset(int64_t conn, uint64_t stream_id,
+                                       uint64_t offset);
+uint64_t anhttp3_conn_stream_write_offset(int64_t conn, uint64_t stream_id);
+uint64_t anhttp3_conn_stream_ack_offset(int64_t conn, uint64_t stream_id);
+uint64_t anhttp3_conn_stream_queued_len(int64_t conn, uint64_t stream_id);
+bool anhttp3_conn_is_stream_flushed(int64_t conn, uint64_t stream_id);
+bool anhttp3_conn_is_stream_writable(int64_t conn, uint64_t stream_id);
+void anhttp3_conn_block_stream(int64_t conn, uint64_t stream_id);
+int64_t anhttp3_conn_unblock_stream(int64_t conn, uint64_t stream_id);
+void anhttp3_conn_shutdown_stream_write(int64_t conn, uint64_t stream_id);
+int64_t anhttp3_conn_shutdown_stream_read(int64_t conn, uint64_t stream_id);
+int64_t anhttp3_conn_set_stream_user_data(int64_t conn, uint64_t stream_id,
+                                          uint64_t user_data);
+uint64_t anhttp3_conn_get_stream_user_data(int64_t conn, uint64_t stream_id);
+int64_t anhttp3_conn_close_stream(int64_t conn, uint64_t stream_id,
+                                  uint64_t app_err);
+int64_t anhttp3_conn_bind_control_stream(int64_t conn, uint64_t stream_id);
+int64_t anhttp3_conn_bind_qpack_streams(int64_t conn, uint64_t enc_stream_id,
+                                        uint64_t dec_stream_id);
+int64_t anhttp3_conn_emit_control(int64_t conn, uint8_t *out, size_t cap,
+                                  size_t *out_len);
+int64_t anhttp3_conn_submit_shutdown_notice(int64_t conn);
+int64_t anhttp3_conn_shutdown(int64_t conn);
+uint64_t anhttp3_conn_bidi_stream_count(int64_t conn);
+bool anhttp3_conn_is_drained(int64_t conn);
+bool anhttp3_conn_shutdown_started(int64_t conn);
+uint64_t anhttp3_conn_goaway_id(int64_t conn);
+int64_t anhttp3_conn_submit_push_promise(int64_t conn,
+                                         uint64_t parent_stream_id,
+                                         uint64_t push_id,
+                                         const anhttp3_header *headers,
+                                         size_t header_count);
+uint64_t anhttp3_conn_push_stream_id(int64_t conn, uint64_t push_id);
+uint64_t anhttp3_conn_push_state(int64_t conn, uint64_t push_id);
+int64_t anhttp3_conn_cancel_push(int64_t conn, uint64_t push_id);
+int64_t anhttp3_conn_submit_max_push_id(int64_t conn, uint64_t max_push_id);
+int64_t anhttp3_conn_submit_origin(int64_t conn,
+                                   const anhttp3_header *origins,
+                                   size_t origin_count);
+int64_t anhttp3_conn_submit_priority_update(int64_t conn, uint64_t target_id,
+                                            bool is_push,
+                                            const uint8_t *field,
+                                            size_t field_len);
+int64_t anhttp3_conn_send_datagram(int64_t conn, uint64_t stream_id,
+                                   const uint8_t *data, size_t data_len,
+                                   uint8_t *out, size_t cap, size_t *out_len);
+int64_t anhttp3_conn_recv_datagram(int64_t conn, const uint8_t *data,
+                                   size_t data_len, anhttp3_recv_result *res);
 
 #ifdef __cplusplus
 }
