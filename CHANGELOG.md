@@ -10,7 +10,7 @@ Entries are generated from conventional commit subjects.
 ### Added
 
 - C ABI shared library: `make lib` builds `build/libanhttp3.so` from
-  `src/capi.anl` with public header `include/anhttp3.h` (94 exported
+  `src/capi.anl` with public header `include/anhttp3.h` (107 exported
   `anhttp3_*` symbols): QUIC varint/frame/SETTINGS builders and parser, RFC
   7541 Huffman codec, QPACK decoder/encoder/pair handles (static/dynamic
   tables, Huffman, blocked streams/resume/cancel, encoder/decoder streams,
@@ -23,11 +23,26 @@ Entries are generated from conventional commit subjects.
 - C ABI tests and microbenchmark: `tests/capi_smoke.py` (ctypes vectors,
   buffer/invalid-handle checks, corpus parity: 2121/2121 QPACK decoder,
   885/885 connection and 492/492 encoder cases against the AnLang CLIs),
-  `tests/capi_c_smoke.c` (32 C11 checks), and `make bench-capi`
+  `tests/capi_c_smoke.c` (43 C11 checks), and `make bench-capi`
   (`tests/bench/bench_capi.c` + `tests/bench/run_capi_bench.py`) over
   `tests/bench/bench_data.bin` with ns/op and Callgrind Ir/op (not an
   HttpArena result); `docs/C_API.md` documents ownership/retention, semantics,
   threading, gaps and results.
+- Connection internal QPACK encoder API (C and AnLang): 13 new
+  `anhttp3_conn_*` exports (`qpack_enc_set_huffman/set_auto_insert`,
+  `qpack_enc_insert_literal`, `qpack_enc_insert_name_ref_static/dynamic`,
+  `qpack_enc_duplicate`, `qpack_enc_insert_count/known_received/capacity/
+  blocked_streams`, `encode_headers`, `encode_headers_flat`,
+  `recv_decoder_stream`) plus AnLang `h3_conn_qpack_enc_*` and
+  `h3_recv_decoder_stream` helpers. Callers can insert into and encode
+  outbound headers with the connection's own encoder, drain queued encoder
+  stream instructions via `anhttp3_conn_emit_qpack_enc`, and feed peer
+  decoder-stream instructions (type `0x03` via `anhttp3_conn_recv_stream` or
+  raw via `anhttp3_conn_recv_decoder_stream`) so Insert Count Increments and
+  Section Acknowledgements update the same encoder state; invalid increments
+  and unknown-stream ack/cancel remain `QPACK_DECODER_STREAM_ERROR` (514) per
+  RFC 9204 section 4.4.3. `tests/capi_smoke.py` and `tests/capi_c_smoke.c`
+  cover the flow and encoder parity with the standalone encoder.
 - Reusable-buffer and fast-path APIs: `qpack_dec_resume_into`,
   `qpack_dec_decode_section_into`,
   `qpack_enc_encode_into`, `h3_recv_stream_fast` (semantics-preserving fast
@@ -142,6 +157,18 @@ Entries are generated from conventional commit subjects.
   `huffman_decode` and `qpack_decode_browser` 2.19x, `data_stream` 2.02x),
   with peak RSS 17.7 MiB vs nghttp3 17.8 MiB; callgrind Ir deltas and remaining
   gaps are documented in `docs/BENCHMARKS.md`.
+
+### Fixed
+
+- Connection QPACK decoder-stream updates: a peer decoder stream fed to
+  `anhttp3_conn_recv_stream` on a type-`0x03` unidirectional stream was
+  routed to the connection internal encoder, which had no insert API in the
+  C ABI and therefore kept `insert_count=0` when callers used a standalone
+  encoder; a valid Insert Count Increment was then rejected with 514. The
+  connection now exposes its internal encoder for inserts and header
+  encoding (keeping encoder and decoder-stream state on one object), and
+  documents that increments are validated against that encoder's
+  `insert_count - known_received` per RFC 9204 section 4.4.3.
 
 ## [0.1.0] - 2026-12-20
 

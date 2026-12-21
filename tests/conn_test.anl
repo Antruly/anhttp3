@@ -8,7 +8,8 @@
           role_client role_server
           err_h3_no_error err_h3_message_error err_h3_frame_unexpected err_h3_frame_error
           err_h3_missing_settings err_h3_settings_error err_h3_id_error
-          err_h3_stream_creation err_h3_closed_critical_stream err_qpack_decompression))
+          err_h3_stream_creation err_h3_closed_critical_stream err_qpack_decompression
+          err_qpack_decoder_stream))
   (import "../src/util.anl" (only hex_decode hex_encode))
   (import "../src/conn.anl"
     (only h3_conn_new h3_conn_free h3_recv_stream h3_recv_stream_full h3_recv_stream_fast h3_fin_stream
@@ -20,7 +21,10 @@
           h3_emit h3_emit_settings h3_emit_goaway h3_emit_max_push_id h3_emit_cancel_push
           h3_emit_qpack_enc h3_emit_qpack_dec h3_emit_headers h3_emit_data h3_emit_push_promise
           h3_send_frame h3_send_headers h3_send_data h3_conn_role h3_conn_stream_count
-          h3_conn_qpack_insert_count))
+          h3_conn_qpack_insert_count h3_recv_decoder_stream
+          h3_conn_qpack_enc_insert_literal
+          h3_conn_qpack_enc_insert_count h3_conn_qpack_enc_known_received
+          h3_conn_qpack_enc_capacity h3_conn_qpack_enc_blocked_streams))
 
   (fn feed_ok (params (c i64) (sid u64) (hex string)) (ret unit) (effects alloc abort)
     (let b (call hex_decode hex))
@@ -169,6 +173,46 @@
     (call h3_conn_free c)
     (return (const unit)))
 
+  (fn test_internal_qpack_enc_decoder_stream (params) (ret unit) (effects alloc abort)
+    (let c (call h3_conn_new (call role_server) (const u64 4096) (const u64 10) (const u64 18446744073709551615)))
+    ;; peer SETTINGS: QPACK_MAX_TABLE_CAPACITY=4096, QPACK_BLOCKED_STREAMS=10
+    (call feed_ok c (const u64 2) "000405015000070a")
+    (call h3_event_pop c)
+    (call assert_eq_u64 (call h3_conn_qpack_enc_capacity c) (const u64 4096))
+    (call assert_eq_u64 (call h3_conn_qpack_enc_insert_count c) (const u64 0))
+    (call assert_eq_string (call hex_encode (call h3_emit_qpack_enc c)) "023fe11f")
+    (call assert_eq_u64 (call h3_conn_qpack_enc_insert_literal c "x-repro" "value") (const u64 0))
+    (call assert_eq_u64 (call h3_conn_qpack_enc_insert_count c) (const u64 1))
+    (call assert_eq_u64 (call h3_conn_qpack_enc_known_received c) (const u64 0))
+    ;; decoder stream: type 0x03 then Insert Count Increment 1 (0x01)
+    (call feed_ok c (const u64 6) "03")
+    (call feed_ok c (const u64 6) "01")
+    (call assert_eq_u64 (call h3_conn_qpack_enc_known_received c) (const u64 1))
+    (call assert_eq_u64 (call h3_conn_qpack_enc_blocked_streams c) (const u64 0))
+    (call h3_conn_free c)
+    ;; direct raw decoder-stream feed (without stream type prefix)
+    (let c2 (call h3_conn_new (call role_server) (const u64 4096) (const u64 10) (const u64 18446744073709551615)))
+    (call feed_ok c2 (const u64 2) "000405015000070a")
+    (call assert_eq_u64 (call h3_conn_qpack_enc_insert_literal c2 "x-repro" "value") (const u64 0))
+    (let b (call hex_decode "01"))
+    (let r (call h3_recv_decoder_stream c2 b (const u64 0) (str.len b)))
+    (call assert_eq_i64 (get r status) (call rx_ok))
+    (call assert_eq_u64 (get r err) (const u64 0))
+    (drop r)
+    (call assert_eq_u64 (call h3_conn_qpack_enc_known_received c2) (const u64 1))
+    (call h3_conn_free c2)
+    ;; invalid instructions remain QPACK_DECODER_STREAM_ERROR (514)
+    (let c3 (call h3_conn_new (call role_server) (const u64 4096) (const u64 10) (const u64 18446744073709551615)))
+    (call feed_ok c3 (const u64 2) "000405015000070a")
+    (call assert_eq_u64 (call h3_conn_qpack_enc_insert_literal c3 "x-repro" "value") (const u64 0))
+    (call feed_conn_err c3 (const u64 6) "0302" (call err_qpack_decoder_stream))
+    (call h3_conn_free c3)
+    (let c4 (call h3_conn_new (call role_server) (const u64 4096) (const u64 10) (const u64 18446744073709551615)))
+    (call feed_ok c4 (const u64 2) "000405015000070a")
+    (call feed_conn_err c4 (const u64 6) "0300" (call err_qpack_decoder_stream))
+    (call h3_conn_free c4)
+    (return (const unit)))
+
   (fn test_client_response (params) (ret unit) (effects alloc abort)
     (let c (call h3_conn_new (call role_client) (const u64 4096) (const u64 10) (const u64 18446744073709551615)))
     (call feed_ok c (const u64 3) "000400") ;; server control stream type 0
@@ -312,6 +356,7 @@
     (call test_basic)
     (call test_errors)
     (call test_blocked_out_of_order)
+    (call test_internal_qpack_enc_decoder_stream)
     (call test_client_response)
     (call test_control_events)
     (call test_fast_and_drain)

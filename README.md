@@ -116,7 +116,7 @@ Sources live in [`src/`](src):
 | `conn.anl` | Connection state machine, event queue, emitters |
 | `api.anl` | Small convenience facade (`h3_conn_open`, pair helpers) |
 | `main.anl` | Line-oriented test/verdict CLI |
-| `capi.anl` | C ABI shared-library entry points (94 `anhttp3_*` exports) |
+| `capi.anl` | C ABI shared-library entry points (107 `anhttp3_*` exports) |
 
 ### HTTP/3 connection
 
@@ -215,18 +215,20 @@ dynamic table is empty, the encoder replays repeated fields from a bounded
 
 `make lib` builds `build/libanhttp3.so` from `src/capi.anl` with the public
 header [`include/anhttp3.h`](../include/anhttp3.h) (C11, `extern "C"` guards,
-Linux ELF x86-64 LP64; `ldd` depends only on libc). It exposes 94 symbols with
-the `anhttp3_` prefix covering varints, frame parse/build, SETTINGS validation,
-Huffman encode/decode, QPACK decoder/encoder handles (static/dynamic tables,
-Huffman, blocked streams/resume/cancel, encoder/decoder streams), and a
+Linux ELF x86-64 LP64; `ldd` depends only on libc). It exposes 107 symbols
+with the `anhttp3_` prefix covering varints, frame parse/build, SETTINGS
+validation, Huffman encode/decode, QPACK decoder/encoder handles (static/dynamic
+tables, Huffman, blocked streams/resume/cancel, encoder/decoder streams), and a
 sans-IO HTTP/3 connection handle (feed stream bytes, drain events, emit/send
-frames and control/QPACK streams). Caller-buffer APIs use size query /
-`ANHTTP3_ERR_BUFFER_TOO_SMALL` + required length / optional trailing NUL;
-stateful stream and connection emitters do not advance state on retry.
-Handles are single-threaded; the AnLang runtime uses process-global allocation
-without a lock (synchronize externally or isolate per thread). `make capi-test`
-runs ctypes vectors plus corpus parity against the AnLang CLIs (2121 QPACK
-decoder, 885 connection, 492 encoder cases) and a 32-check C11 smoke test.
+frames and control/QPACK streams, and insert/encode outbound headers with the
+connection's internal QPACK encoder plus its decoder-stream updates).
+Caller-buffer APIs use size query / `ANHTTP3_ERR_BUFFER_TOO_SMALL` + required
+length / optional trailing NUL; stateful stream and connection emitters do not
+advance state on retry. Handles are single-threaded; the AnLang runtime uses
+process-global allocation without a lock (synchronize externally or isolate per
+thread). `make capi-test` runs ctypes vectors plus corpus parity against the
+AnLang CLIs (2121 QPACK decoder, 885 connection, 492 encoder cases) and a
+43-check C11 smoke test.
 See [`docs/C_API.md`](docs/C_API.md) for ownership, buffer semantics, event and
 error APIs, threading, and the C ABI microbenchmark.
 

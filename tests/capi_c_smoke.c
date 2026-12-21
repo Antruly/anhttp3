@@ -186,6 +186,76 @@ int main(void) {
     anhttp3_conn_free(conn);
     anhttp3_conn_free(0);
 
+    /* Connection internal QPACK encoder + decoder stream */
+    int64_t ienc = anhttp3_conn_new(ANHTTP3_ROLE_SERVER, 4096, 10,
+                                    UINT64_C(0xffffffffffffffff));
+    CHECK(ienc > 0, "conn internal enc new");
+    static const uint8_t peer_settings[] = {0x00, 0x04, 0x05, 0x01, 0x50,
+                                            0x00, 0x07, 0x0a};
+    CHECK(anhttp3_conn_recv_stream(ienc, 2, peer_settings,
+                                   sizeof(peer_settings), false, &rr) ==
+                  ANHTTP3_OK &&
+              rr.status == ANHTTP3_RECV_OK &&
+              rr.consumed == sizeof(peer_settings),
+          "conn internal settings");
+    anhttp3_conn_event_pop(ienc);
+    uint8_t esbuf[128];
+    CHECK(anhttp3_conn_emit_qpack_enc(ienc, esbuf, sizeof(esbuf), &need) ==
+                  ANHTTP3_OK &&
+              need == 4 && memcmp(esbuf, "\x02\x3f\xe1\x1f", 4) == 0,
+          "conn internal capacity stream");
+    static const uint8_t n1[] = "x-repro";
+    static const uint8_t v1[] = "value";
+    CHECK(anhttp3_conn_qpack_enc_insert_literal(ienc, n1, 7, v1, 5) == 0,
+          "conn internal insert literal");
+    CHECK(anhttp3_conn_qpack_enc_insert_count(ienc) == 1 &&
+              anhttp3_conn_qpack_enc_known_received(ienc) == 0 &&
+              anhttp3_conn_qpack_enc_capacity(ienc) == 4096,
+          "conn internal counts");
+    CHECK(anhttp3_conn_emit_qpack_enc(ienc, esbuf, sizeof(esbuf), &need) ==
+                  ANHTTP3_OK &&
+              need > 0,
+          "conn internal insert stream");
+    static const anhttp3_header ihdr = {n1, 7, v1, 5};
+    int64_t ires = anhttp3_conn_encode_headers(ienc, 0, &ihdr, 1);
+    CHECK(ires > 0 &&
+              anhttp3_qpack_encode_result_status(ires) ==
+                  ANHTTP3_ENCODE_OK &&
+              anhttp3_qpack_encode_result_len(ires) > 0,
+          "conn internal encode headers");
+    anhttp3_qpack_encode_result_free(ires);
+    static const uint8_t dec_type_incr[] = {0x03, 0x01};
+    CHECK(anhttp3_conn_recv_stream(ienc, 6, dec_type_incr,
+                                   sizeof(dec_type_incr), false, &rr) ==
+                  ANHTTP3_OK &&
+              rr.status == ANHTTP3_RECV_OK && rr.consumed == 2 &&
+              anhttp3_conn_qpack_enc_known_received(ienc) == 1,
+          "conn internal decoder stream increment");
+    static const uint8_t bad_incr[] = {0x01};
+    CHECK(anhttp3_conn_recv_stream(ienc, 6, bad_incr, sizeof(bad_incr),
+                                   false, &rr) == ANHTTP3_OK &&
+              rr.status == ANHTTP3_RECV_CONN_ERROR && rr.err == 514,
+          "conn internal invalid increment");
+    anhttp3_conn_free(ienc);
+
+    int64_t ienc2 = anhttp3_conn_new(ANHTTP3_ROLE_SERVER, 4096, 10,
+                                     UINT64_C(0xffffffffffffffff));
+    CHECK(ienc2 > 0 &&
+              anhttp3_conn_recv_stream(ienc2, 2, peer_settings,
+                                       sizeof(peer_settings), false, &rr) ==
+                  ANHTTP3_OK &&
+              anhttp3_conn_qpack_enc_insert_literal(ienc2, n1, 7, v1, 5) ==
+                  0,
+          "conn internal direct setup");
+    anhttp3_conn_event_pop(ienc2);
+    static const uint8_t raw_incr[] = {0x01};
+    CHECK(anhttp3_conn_recv_decoder_stream(ienc2, raw_incr, 1, &rr) ==
+                  ANHTTP3_OK &&
+              rr.status == ANHTTP3_RECV_OK &&
+              anhttp3_conn_qpack_enc_known_received(ienc2) == 1,
+          "conn internal direct decoder stream");
+    anhttp3_conn_free(ienc2);
+
     printf("capi_c_smoke: %d checks PASS\n", checks);
     return 0;
 }

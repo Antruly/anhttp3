@@ -4,7 +4,7 @@ anhttp3 ships a C ABI shared library (`build/libanhttp3.so`) for C, C++,
 Python and other runtimes that need the HTTP/3 frame/stream state machine
 (RFC 9114) and QPACK codec (RFC 9204) without embedding the AnLang toolchain.
 The implementation lives in [`src/capi.anl`](../src/capi.anl)
-(`(module anhttp3.capi)`) and exports 94 plain C symbols with the `anhttp3_`
+(`(module anhttp3.capi)`) and exports 107 plain C symbols with the `anhttp3_`
 prefix. Public declarations are in [`include/anhttp3.h`](../include/anhttp3.h).
 
 Scope: Linux ELF x86-64 (System V LP64 ABI), 64-bit `size_t` / pointers.
@@ -40,7 +40,7 @@ cc -std=c11 -Iinclude app.c -Lbuild -lanhttp3 -Wl,-rpath,'$ORIGIN' -o app
 Include `anhttp3.h` from C++ (`extern "C"` guards are present) or load the
 library with `ctypes.CDLL("build/libanhttp3.so")` from Python.
 
-## Exported symbols (94)
+## Exported symbols (107)
 
 ```text
 Library/frame/huffman:
@@ -87,7 +87,19 @@ HTTP/3 connection:
   anhttp3_conn_qpack_insert_count
   anhttp3_conn_set_request_method
   anhttp3_conn_recv_stream, anhttp3_conn_fin_stream
-  anhttp3_conn_recv_encoder_stream, anhttp3_conn_cancel_stream
+  anhttp3_conn_recv_encoder_stream
+  anhttp3_conn_recv_decoder_stream, anhttp3_conn_cancel_stream
+  anhttp3_conn_qpack_enc_set_huffman
+  anhttp3_conn_qpack_enc_set_auto_insert
+  anhttp3_conn_qpack_enc_insert_literal
+  anhttp3_conn_qpack_enc_insert_name_ref_static
+  anhttp3_conn_qpack_enc_insert_name_ref_dynamic
+  anhttp3_conn_qpack_enc_duplicate
+  anhttp3_conn_qpack_enc_insert_count
+  anhttp3_conn_qpack_enc_known_received
+  anhttp3_conn_qpack_enc_capacity
+  anhttp3_conn_qpack_enc_blocked_streams
+  anhttp3_conn_encode_headers, anhttp3_conn_encode_headers_flat
   anhttp3_conn_event_count, anhttp3_conn_event_type
   anhttp3_conn_event_stream_id, anhttp3_conn_event_flags
   anhttp3_conn_event_id, anhttp3_conn_event_hdr_count
@@ -321,6 +333,9 @@ anhttp3_conn_recv_stream(conn, stream_id, data, len, fin, &rr);
 - `anhttp3_conn_fin_stream(conn, stream_id, &rr)` signals FIN with no bytes.
 - `anhttp3_conn_recv_encoder_stream(conn, data, len, &rr)` feeds peer QPACK
   encoder-stream bytes directly (when not using stream IDs).
+- `anhttp3_conn_recv_decoder_stream(conn, data, len, &rr)` feeds peer QPACK
+  decoder-stream bytes directly into the connection internal encoder, without
+  the `0x03` uni-stream type prefix (see below).
 - `anhttp3_conn_set_request_method(conn, stream_id, is_head, is_connect)`
   records HEAD/CONNECT response body rules before the response arrives.
 - `anhttp3_conn_cancel_stream(conn, stream_id)` queues QPACK Stream
@@ -335,6 +350,88 @@ content-length rules, QPACK blocked streams, and stream errors. It does **not**
 implement QUIC transport, flow control, stream scheduling/priorities, TLS,
 or connection-level packetization; callers drive QUIC and supply/consume stream
 bytes and control-stream bytes.
+
+### Connection internal QPACK encoder and decoder stream
+
+Each connection owns one QPACK decoder for inbound field sections and one
+QPACK encoder for outbound field sections. The C ABI exposes the same
+operations as the standalone `anhttp3_qpack_enc_*` API on that internal encoder
+so outbound dynamic-table inserts, encoded header blocks and peer decoder-stream
+updates all refer to the same encoder state (no split state):
+
+- **Configuration:** peer `SETTINGS` (`QPACK_MAX_TABLE_CAPACITY`,
+  `QPACK_BLOCKED_STREAMS`) received on the control stream are applied to the
+  internal encoder automatically and queue a Set Dynamic Table Capacity
+  instruction when the capacity changes. Until those SETTINGS arrive the
+  internal encoder capacity is 0, so dynamic-table inserts fail with error `1`
+  and `insert_count` stays 0. `anhttp3_conn_qpack_enc_set_huffman` and
+  `anhttp3_conn_qpack_enc_set_auto_insert` toggle the same encoder flags as the
+  standalone API.
+- **Dynamic-table insertion:** `anhttp3_conn_qpack_enc_insert_literal`,
+  `_insert_name_ref_static`, `_insert_name_ref_dynamic`, and `_duplicate`
+  return `0` on success, a positive QPACK/generic error code (e.g. `1`,
+  `514`), or a negative C argument code, mirroring the standalone encoder.
+  Input bytes are copied and retained until `anhttp3_conn_free`. Insert
+  instructions are queued in the encoder stream; drain them with
+  `anhttp3_conn_emit_qpack_enc` (which prepends stream type `0x02` on the first
+  call) and send the bytes on the peer-decoder-facing QPACK encoder
+  unidirectional stream.
+- **Encoding headers:** `anhttp3_conn_encode_headers(conn, stream_id, headers,
+  header_count)` and `anhttp3_conn_encode_headers_flat(conn, stream_id, body,
+  body_len, spans, span_count)` return an owned
+  `anhttp3_qpack_encode_result` handle exactly like `anhttp3_qpack_enc_encode`
+  (same status/err/len/data accessors and `*_free`). They encode with the
+  connection internal encoder for `stream_id`, track pending sections (so
+  `anhttp3_conn_qpack_enc_blocked_streams` counts sections awaiting
+  acknowledgement), and may queue automatic insertion instructions when
+  auto-insert is enabled. Emit the returned block with
+  `anhttp3_conn_emit_headers` or queue it with `anhttp3_conn_send_headers`, and
+  drain the encoder stream after insert/encode. `anhttp3_conn_emit_headers`
+  and `anhttp3_conn_send_headers` keep their existing raw-block behaviour.
+- **State queries:** `anhttp3_conn_qpack_enc_insert_count`,
+  `_known_received`, `_capacity`, and `_blocked_streams` report the internal
+  encoder state (`anhttp3_conn_qpack_insert_count` remains the inbound QPACK
+  decoder insert count). Invalid handles return 0.
+- **Decoder stream (peer decoder -> our encoder):** RFC 9204 section 4.4
+  instructions are Insert Count Increment (`00xxxxxx`), Section Acknowledgment
+  (`1xxxxxxx`) and Stream Cancellation (`01xxxxxx`). Feed raw peer
+  unidirectional stream bytes, including the initial stream type `0x03`, to
+  `anhttp3_conn_recv_stream(conn, stream_id, data, len, fin, &rr)`; the
+  connection validates the critical stream type once and routes subsequent
+  payload bytes (including instructions and varints split across calls) to the
+  internal encoder. Alternatively feed payload bytes without the type prefix
+  via `anhttp3_conn_recv_decoder_stream(conn, data, len, &rr)`, mirroring
+  `anhttp3_conn_recv_encoder_stream`. Both return the protocol outcome in
+  `anhttp3_recv_result`: `status=0` and `consumed=N` on success, or
+  `status=1`, `err=514` (`QPACK_DECODER_STREAM_ERROR`), `consumed=0` on a
+  decoder-stream error (the connection becomes fatal with code 514). A
+  Section Acknowledgment removes the pending section for its stream ID and
+  raises `known_received` to the section's Required Insert Count; an Insert
+  Count Increment raises `known_received` by the increment when
+  `insert_count - known_received` allows it (RFC 9204 section 4.4.3).
+  Zero increments, increments that would make Known Received Count exceed
+  Insert Count, and acknowledgements/cancellations for unknown streams are
+  rejected with `status=1 err=514`.
+- **Why the h3-e2e gap repro reported 514:** that repro inserted into a
+  standalone `anhttp3_qpack_enc` and then fed the peer decoder stream's
+  Increment `1` into a connection whose internal encoder had `insert_count=0`;
+  incrementing past `insert_count - known_received = 0` is a decoder-stream
+  error by RFC 9204 section 4.4.3, so `err=514` was correct for that split
+  state. Using the connection's own insert/encode entry points keeps the
+  insert count and the received increments on the same encoder; the migrated
+  reproduction in `tests/capi_smoke.py` inserts `x-repro:value` through
+  `anhttp3_conn_qpack_enc_insert_literal`, feeds `0x03` then `0x01` (and also
+  `0x03 0x01` in one call) via `anhttp3_conn_recv_stream`, and observes
+  `status=0`, `consumed` matching, and `known_received=1`.
+- **h3-e2e integration:** receive peer SETTINGS first, then use
+  `anhttp3_conn_qpack_enc_insert_*` / `anhttp3_conn_encode_headers` for
+  outbound field sections instead of a standalone encoder. Drain
+  `anhttp3_conn_emit_qpack_enc` and write it on the QPACK encoder uni stream
+  (first drain carries the `0x02` type byte), and route the peer decoder uni
+  stream bytes (with the `0x03` type byte, e.g. stream 11 for a client
+  connection) to `anhttp3_conn_recv_stream`. Do not route the same decoder
+  stream to both the connection and a standalone encoder, and do not create a
+  second outbound encoder for the same connection.
 
 ### Events
 
@@ -413,11 +510,20 @@ exercised by the test suite.
 - connection server/client flows, SETTINGS/HEADERS/DATA/END_STREAM events,
   blocked streams and encoder-stream resume, emit/settings/qpack stream
   outputs, send-frame queue drain, and error/status paths;
+- connection internal QPACK encoder: dynamic-table insert/encoder-stream
+  parity with a standalone encoder, header encode (array and flat) parity
+  across Huffman/auto-insert settings, pending-section acknowledgement with
+  multi-byte/partial instructions, Insert Count Increment through
+  `anhttp3_conn_recv_stream` (type `0x03`, split or combined) and
+  `anhttp3_conn_recv_decoder_stream`, `known_received` updates, and rejection
+  of zero increments, increments past insert count, and unknown-stream
+  ack/cancel with 514;
 - corpus parity against the existing AnLang CLIs (`build/anhttp3`,
   `build/anhttp3_conn`): 2121/2121 generated QPACK decoder cases, 885/885
   connection cases, and 492/492 encoder (123 field sets × Huffman/auto-insert)
   encode+stream cases match the AnLang CLI output line-for-line;
-- C11 smoke: 32 checks (including QPACK decode/encode and connection events).
+- C11 smoke: 43 checks (including QPACK decode/encode, connection events and
+  the internal encoder/decoder-stream flow).
 
 Latest local results (`make capi-test` after `make build`):
 
@@ -429,11 +535,12 @@ capi_smoke: qpack decoder vectors/errors ok
 capi_smoke: qpack encoder vectors/errors ok
 capi_smoke: conn basic/emit/events ok
 capi_smoke: conn blocked/resume ok
+capi_smoke: conn internal qpack encoder/decoder stream ok
 capi_smoke: qpack corpus parity 2121/2121 cases match CLI
 capi_smoke: conn corpus parity 885/885 cases match CLI
 capi_smoke: encoder parity 492/492 encode+stream cases match CLI
 capi_smoke: ALL OK
-capi_c_smoke: 32 checks PASS
+capi_c_smoke: 43 checks PASS
 ```
 
 If `build/anhttp3` or `build/anhttp3_conn` is absent, the corresponding CLI
@@ -490,10 +597,14 @@ compiler/stdlib primitives.
   until the encoder is recreated.
 - Internal `stream.anl` helpers are not exported independently; stream
   state/reassembly is driven through the connection API. There are no direct
-  C exports for `http_validate`, the connection's internal QPACK
-  decoder/encoder handles, event summary pop, or sorter/flow-control (not
-  present in AnLang either). `anhttp3_conn_event_data` on a HEADERS event
-  returns the decoded header body bytes; use header accessors for fields.
+  C exports for `http_validate`, event summary pop, or sorter/flow-control
+  (not present in AnLang either); the connection's internal QPACK encoder is
+  used through the `anhttp3_conn_qpack_enc_*` and `anhttp3_conn_encode_*`
+  functions rather than an independent handle. The connection internal
+  encoder's capacity/limits follow peer SETTINGS; direct `set_capacity` /
+  `set_base` overrides are not exposed on the connection. `anhttp3_conn_event_data`
+  on a HEADERS event returns the decoded header body bytes; use header
+  accessors for fields.
 - Arbitrary/reused handles are not validated (UB); only `<= 0` handles are
   safely rejected. Double free is UB. Pointers must be valid for the supplied
   lengths; `anhttp3_header` pointer fields must be NULL only for zero-length

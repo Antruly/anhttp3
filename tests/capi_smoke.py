@@ -219,9 +219,44 @@ class Capi:
         L.anhttp3_conn_recv_encoder_stream.restype = ctypes.c_int64
         L.anhttp3_conn_recv_encoder_stream.argtypes = [
             ctypes.c_int64, u8p, ctypes.c_size_t, u8p]
+        L.anhttp3_conn_recv_decoder_stream.restype = ctypes.c_int64
+        L.anhttp3_conn_recv_decoder_stream.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, u8p]
         L.anhttp3_conn_cancel_stream.restype = ctypes.c_int64
         L.anhttp3_conn_cancel_stream.argtypes = [ctypes.c_int64,
                                                  ctypes.c_uint64]
+        for nm in ("qpack_enc_set_huffman", "qpack_enc_set_auto_insert"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = None
+            fn.argtypes = [ctypes.c_int64, ctypes.c_bool]
+        for nm in ("qpack_enc_insert_literal",):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t, u8p,
+                           ctypes.c_size_t]
+        for nm in ("qpack_enc_insert_name_ref_static",
+                   "qpack_enc_insert_name_ref_dynamic"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64, u8p,
+                           ctypes.c_size_t]
+        L.anhttp3_conn_qpack_enc_duplicate.restype = ctypes.c_int64
+        L.anhttp3_conn_qpack_enc_duplicate.argtypes = [ctypes.c_int64,
+                                                       ctypes.c_uint64]
+        for nm in ("qpack_enc_insert_count", "qpack_enc_known_received",
+                   "qpack_enc_capacity", "qpack_enc_blocked_streams"):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_int64]
+        for nm in ("encode_headers",):
+            fn = getattr(L, "anhttp3_conn_" + nm)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_uint64,
+                           ctypes.POINTER(Header), ctypes.c_size_t]
+        L.anhttp3_conn_encode_headers_flat.restype = ctypes.c_int64
+        L.anhttp3_conn_encode_headers_flat.argtypes = [
+            ctypes.c_int64, ctypes.c_uint64, u8p, ctypes.c_size_t, u8p,
+            ctypes.c_size_t]
         L.anhttp3_conn_event_data.restype = ctypes.c_int64
         for nm in ("event_data",):
             fn = getattr(L, "anhttp3_conn_" + nm)
@@ -502,6 +537,48 @@ class Capi:
         rc = self.lib.anhttp3_conn_recv_encoder_stream(
             conn, p, n, ctypes.cast(ctypes.byref(res), u8p))
         assert rc == OK, rc
+        return res
+
+    def conn_recv_dec(self, conn, data):
+        p, n = self._ptr(data)
+        res = Recv()
+        rc = self.lib.anhttp3_conn_recv_decoder_stream(
+            conn, p, n, ctypes.cast(ctypes.byref(res), u8p))
+        assert rc == OK, rc
+        return res
+
+    def conn_qenc_insert_literal(self, conn, name, value):
+        np, nl = self._ptr(name)
+        vp, vl = self._ptr(value)
+        return self.lib.anhttp3_conn_qpack_enc_insert_literal(
+            conn, np, nl, vp, vl)
+
+    def conn_encode(self, conn, sid, fields, flat=False):
+        if flat:
+            body = bytearray()
+            spans = bytearray()
+            for n, v in fields:
+                no = len(body); body += n
+                vo = len(body); body += v
+                spans += struct.pack("<IIII", no, len(n), vo, len(v))
+            bp, bl = self._ptr(bytes(body))
+            sp, sn = self._ptr(bytes(spans))
+            res = self.lib.anhttp3_conn_encode_headers_flat(
+                conn, sid, bp, bl, sp, sn // 4)
+        else:
+            refs = []
+            arr = (Header * len(fields))()
+            for i, (n, v) in enumerate(fields):
+                nb = ctypes.create_string_buffer(n, len(n)) if n else None
+                vb = ctypes.create_string_buffer(v, len(v)) if v else None
+                refs.extend([nb, vb])
+                arr[i].name = ctypes.cast(nb, u8p) if nb else None
+                arr[i].name_len = len(n)
+                arr[i].value = ctypes.cast(vb, u8p) if vb else None
+                arr[i].value_len = len(v)
+            res = self.lib.anhttp3_conn_encode_headers(
+                conn, sid, arr, len(fields))
+        assert res > 0
         return res
 
     def conn_emit_buf(self, fn, prefix_args, cap=0):
@@ -1094,6 +1171,226 @@ def test_conn_blocked_and_encoder_stream(c):
     print("capi_smoke: conn blocked/resume ok")
 
 
+def test_conn_internal_qpack_encoder(c):
+    U64MAX = 0xFFFFFFFFFFFFFFFF
+    # Server receives client SETTINGS with QPACK_MAX_TABLE_CAPACITY=4096,
+    # QPACK_BLOCKED_STREAMS=10 (payload 01 5000 07 0a).
+    settings = bytes.fromhex("000405015000070a")
+    # Before peer SETTINGS the internal encoder has capacity 0: inserts fail
+    # (generic error 1, no insert count) rather than silently dropping.
+    pre = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_qenc_insert_literal(pre, b"x-pre", b"v") == 1
+    assert c.lib.anhttp3_conn_qpack_enc_insert_count(pre) == 0
+    c.lib.anhttp3_conn_free(pre)
+
+    conn = c.conn_new(1, 4096, 10, U64MAX)
+    r = c.conn_recv(conn, 2, settings)
+    assert r.status == 0 and r.consumed == len(settings), r
+    c.lib.anhttp3_conn_event_pop(conn)
+    assert c.lib.anhttp3_conn_qpack_enc_capacity(conn) == 4096
+    assert c.lib.anhttp3_conn_qpack_enc_insert_count(conn) == 0
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(conn) == 0
+    # First drain: type 0x02 prefix + Set Dynamic Table Capacity 4096.
+    rc, cap_bytes, n = c.conn_emit_copy(
+        c.lib.anhttp3_conn_emit_qpack_enc, [conn])
+    assert rc == OK and cap_bytes == bytes.fromhex("023fe11f"), cap_bytes
+    assert c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc,
+                            [conn])[1] == b""
+
+    # Insert into the connection internal encoder and queue the instruction.
+    assert c.conn_qenc_insert_literal(
+        conn, b"x-resp-dyn", b"server-dynamic-value") == 0
+    assert c.lib.anhttp3_conn_qpack_enc_insert_count(conn) == 1
+    rc, ins_bytes, n = c.conn_emit_copy(
+        c.lib.anhttp3_conn_emit_qpack_enc, [conn])
+    assert rc == OK and ins_bytes, ins_bytes
+
+    # Encoder stream bytes match a standalone encoder configured identically.
+    enc = c.lib.anhttp3_qpack_enc_new(4096, 10)
+    assert enc > 0
+    np, nl = c._ptr(b"x-resp-dyn")
+    vp, vl = c._ptr(b"server-dynamic-value")
+    assert c.lib.anhttp3_qpack_enc_insert_literal(enc, np, nl, vp, vl) == 0
+    rc, standalone_stream, n = c.qenc_stream(enc)
+    assert rc == OK
+    # cap_bytes starts with the 0x02 stream type; the remaining bytes are the
+    # capacity instruction, followed by the insert instruction.
+    assert cap_bytes[1:] + ins_bytes == standalone_stream
+    c.lib.anhttp3_conn_free(conn)
+    c.lib.anhttp3_qpack_enc_free(enc)
+
+    # Minimal reproduction migrated from h3-e2e gap 2: insert via the
+    # connection internal encoder, then feed stream type 0x03 + Increment 1.
+    conn = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(conn, 2, settings).status == 0
+    c.lib.anhttp3_conn_event_pop(conn)
+    assert c.conn_qenc_insert_literal(conn, b"x-repro", b"value") == 0
+    assert c.lib.anhttp3_conn_qpack_enc_insert_count(conn) == 1
+    rc, es, n = c.conn_emit_copy(c.lib.anhttp3_conn_emit_qpack_enc, [conn])
+    assert rc == OK and es[:1] == b"\x02"
+    r = c.conn_recv(conn, 6, b"\x03")
+    assert r.status == 0 and r.err == 0 and r.consumed == 1, r
+    r = c.conn_recv(conn, 6, b"\x01")
+    assert r.status == 0 and r.err == 0 and r.consumed == 1, r
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(conn) == 1
+    # Same decoder-stream bytes in a single feed (type + payload) work too.
+    conn_one = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(conn_one, 2, settings).status == 0
+    assert c.conn_qenc_insert_literal(conn_one, b"x-repro", b"value") == 0
+    r = c.conn_recv(conn_one, 6, b"\x03\x01")
+    assert r.status == 0 and r.consumed == 2, r
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(conn_one) == 1
+    c.lib.anhttp3_conn_free(conn_one)
+    c.lib.anhttp3_conn_free(conn)
+
+    # Invalid decoder-stream instructions remain connection errors (514).
+    for bad, label in ((b"\x03\x00", "zero increment"),
+                       (b"\x03\x02", "increment past insert count"),
+                       (b"\x03\x85", "ack unknown stream"),
+                       (b"\x03\x45", "cancel unknown stream")):
+        cb = c.conn_new(1, 4096, 10, U64MAX)
+        assert c.conn_recv(cb, 2, settings).status == 0
+        assert c.conn_qenc_insert_literal(cb, b"x-repro", b"value") == 0
+        r = c.conn_recv(cb, 6, bad)
+        assert r.status == 1 and r.err == 514 and r.consumed == 0, (label, r)
+        c.lib.anhttp3_conn_free(cb)
+    # After known_received reaches insert_count, another increment is invalid.
+    cb = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(cb, 2, settings).status == 0
+    assert c.conn_qenc_insert_literal(cb, b"x-repro", b"value") == 0
+    r = c.conn_recv(cb, 6, b"\x03\x01")
+    assert r.status == 0
+    r = c.conn_recv(cb, 6, b"\x01")
+    assert r.status == 1 and r.err == 514 and r.consumed == 0, r
+    # Once fatal, further stream feeds report the same connection error.
+    r = c.conn_recv(cb, 6, b"\x01")
+    assert r.status == 1 and r.err == 514, r
+    c.lib.anhttp3_conn_free(cb)
+
+    # Direct raw decoder-stream API (no type prefix), including invalid input.
+    cd = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(cd, 2, settings).status == 0
+    assert c.conn_qenc_insert_literal(cd, b"x-repro", b"value") == 0
+    r = c.conn_recv_dec(cd, b"\x01")
+    assert r.status == 0 and r.err == 0 and r.consumed == 1, r
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(cd) == 1
+    c.lib.anhttp3_conn_free(cd)
+    cd2 = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(cd2, 2, settings).status == 0
+    assert c.conn_qenc_insert_literal(cd2, b"x-repro", b"value") == 0
+    r = c.conn_recv_dec(cd2, b"\x02")
+    assert r.status == 1 and r.err == 514 and r.consumed == 0, r
+    c.lib.anhttp3_conn_free(cd2)
+
+    # Section Acknowledgment updates Known Received Count, clears the pending
+    # section, and supports multi-byte stream ids split across calls.
+    ca = c.conn_new(1, 4096, 10, U64MAX)
+    assert c.conn_recv(ca, 2, settings).status == 0
+    assert c.conn_qenc_insert_literal(ca, b"x-dyn", b"val") == 0
+    fields = [(b":status", b"200"), (b"x-dyn", b"val"),
+              (b"content-length", b"2")]
+    res = c.conn_encode(ca, 0, fields)
+    st, err, blk = c.qenc_result(res)
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    assert st == 0 and err == 0 and len(blk) > 0
+    assert c.lib.anhttp3_conn_qpack_enc_blocked_streams(ca) == 1
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(ca) == 0
+    r = c.conn_recv(ca, 6, b"\x03\x80")
+    assert r.status == 0 and r.consumed == 2, r
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(ca) == 1
+    assert c.lib.anhttp3_conn_qpack_enc_blocked_streams(ca) == 0
+    # Stream 127 requires a two-byte Section Acknowledgment (0xff 0x00),
+    # fed as a partial instruction across two calls.
+    res = c.conn_encode(ca, 127, fields)
+    st, err, blk2 = c.qenc_result(res)
+    c.lib.anhttp3_qpack_encode_result_free(res)
+    assert st == 0 and blk2 == blk
+    assert c.lib.anhttp3_conn_qpack_enc_blocked_streams(ca) == 1
+    r = c.conn_recv(ca, 6, b"\xff")
+    assert r.status == 0 and c.lib.anhttp3_conn_qpack_enc_blocked_streams(ca) == 1
+    r = c.conn_recv(ca, 6, b"\x00")
+    assert r.status == 0 and r.consumed == 1, r
+    assert c.lib.anhttp3_conn_qpack_enc_blocked_streams(ca) == 0
+    c.lib.anhttp3_conn_free(ca)
+
+    # Encoding with the connection internal encoder matches a standalone
+    # encoder configured identically (dynamic table + Huffman + flat variant).
+    def make_pair(huff=True, auto=False):
+        cc = c.conn_new(1, 4096, 10, U64MAX)
+        assert c.conn_recv(cc, 2, settings).status == 0
+        c.lib.anhttp3_conn_qpack_enc_set_huffman(cc, huff)
+        c.lib.anhttp3_conn_qpack_enc_set_auto_insert(cc, auto)
+        ee = c.lib.anhttp3_qpack_enc_new(4096, 10)
+        c.lib.anhttp3_qpack_enc_set_huffman(ee, huff)
+        c.lib.anhttp3_qpack_enc_set_auto_insert(ee, auto)
+        return cc, ee
+
+    for huff, auto in ((True, False), (False, False),
+                       (True, True), (False, True)):
+        cc, ee = make_pair(huff, auto)
+        if not auto:
+            assert c.conn_qenc_insert_literal(cc, b"x-resp-dyn",
+                                              b"server-dynamic-value") == 0
+            np, nl = c._ptr(b"x-resp-dyn")
+            vp, vl = c._ptr(b"server-dynamic-value")
+            assert c.lib.anhttp3_qpack_enc_insert_literal(
+                ee, np, nl, vp, vl) == 0
+        hdrs = [(b":status", b"200"),
+                (b"x-resp-dyn", b"server-dynamic-value"),
+                (b"content-length", b"2"),
+                (b"x-extra", b"auto-insert-me")]
+        rc, conn_es, n = c.conn_emit_copy(
+            c.lib.anhttp3_conn_emit_qpack_enc, [cc])
+        assert rc == OK
+        rc, enc_es, n = c.qenc_stream(ee)
+        assert rc == OK
+        # conn_es includes the 0x02 type prefix; standalone does not.
+        assert conn_es[:1] == b"\x02"
+        assert conn_es[1:] == enc_es, (huff, auto)
+        res_a = c.conn_encode(cc, 0, hdrs)
+        st_a, err_a, blk_a = c.qenc_result(res_a)
+        c.lib.anhttp3_qpack_encode_result_free(res_a)
+        res_b = c.qenc_encode(ee, 0, hdrs)
+        st_b, err_b, blk_b = c.qenc_result(res_b)
+        c.lib.anhttp3_qpack_encode_result_free(res_b)
+        assert (st_a, err_a, blk_a) == (st_b, err_b, blk_b), (huff, auto)
+        rc, conn_es2, n = c.conn_emit_copy(
+            c.lib.anhttp3_conn_emit_qpack_enc, [cc])
+        assert rc == OK
+        rc, enc_es2, n = c.qenc_stream(ee)
+        assert rc == OK
+        assert conn_es2 == enc_es2, (huff, auto)
+        # Flat encoding matches the header-array API on a fresh stream.
+        cc2, ee2 = make_pair(huff, auto)
+        if not auto:
+            assert c.conn_qenc_insert_literal(cc2, b"x-resp-dyn",
+                                              b"server-dynamic-value") == 0
+        res_f = c.conn_encode(cc2, 0, hdrs, flat=True)
+        st_f, err_f, blk_f = c.qenc_result(res_f)
+        c.lib.anhttp3_qpack_encode_result_free(res_f)
+        assert (st_f, err_f, blk_f) == (st_a, err_a, blk_a), (huff, auto)
+        c.lib.anhttp3_conn_free(cc2)
+        c.lib.anhttp3_qpack_enc_free(ee2)
+        c.lib.anhttp3_conn_free(cc)
+        c.lib.anhttp3_qpack_enc_free(ee)
+
+    # Invalid handles for the new entry points.
+    res = Recv()
+    assert c.lib.anhttp3_conn_recv_decoder_stream(
+        0, None, 0, ctypes.cast(ctypes.byref(res), u8p)) == -1
+    assert c.lib.anhttp3_conn_recv_decoder_stream(0, None, 0, None) == -1
+    assert c.lib.anhttp3_conn_qpack_enc_insert_count(0) == 0
+    assert c.lib.anhttp3_conn_qpack_enc_known_received(0) == 0
+    assert c.lib.anhttp3_conn_qpack_enc_insert_literal(
+        0, None, 0, None, 0) == -1
+    assert c.lib.anhttp3_conn_encode_headers(0, 0, None, 0) == 0
+    assert c.lib.anhttp3_conn_encode_headers_flat(
+        0, 0, None, 0, None, 0) == 0
+    c.lib.anhttp3_conn_qpack_enc_set_huffman(0, True)
+    c.lib.anhttp3_conn_qpack_enc_set_auto_insert(0, False)
+    print("capi_smoke: conn internal qpack encoder/decoder stream ok")
+
+
 def run_cli_blocks(binary, cases):
     lines = []
     for i, (_name, cmds) in enumerate(cases):
@@ -1428,6 +1725,7 @@ def main():
     test_qpack_encoder(c)
     test_conn(c)
     test_conn_blocked_and_encoder_stream(c)
+    test_conn_internal_qpack_encoder(c)
     test_qpack_corpus_parity(c)
     test_conn_corpus_parity(c)
     test_encoder_parity(c)

@@ -47,7 +47,16 @@
           h3_emit h3_emit_settings h3_emit_goaway h3_emit_max_push_id
           h3_emit_cancel_push h3_emit_qpack_enc h3_emit_qpack_dec
           h3_emit_headers h3_emit_data h3_emit_push_promise h3_send_frame
-          h3_conn_role h3_conn_stream_count h3_conn_qpack_insert_count))
+          h3_conn_role h3_conn_stream_count h3_conn_qpack_insert_count
+          h3_recv_decoder_stream
+          h3_conn_qpack_enc_set_huffman h3_conn_qpack_enc_set_auto_insert
+          h3_conn_qpack_enc_insert_literal
+          h3_conn_qpack_enc_insert_name_ref_static
+          h3_conn_qpack_enc_insert_name_ref_dynamic
+          h3_conn_qpack_enc_duplicate
+          h3_conn_qpack_enc_insert_count h3_conn_qpack_enc_known_received
+          h3_conn_qpack_enc_capacity h3_conn_qpack_enc_blocked_streams
+          h3_conn_qpack_enc_encode_into))
 
   ;; ------------------------------------------------------------------
   ;; Return codes (kept in sync with include/anhttp3.h)
@@ -1499,17 +1508,12 @@
       (do (return (const u64 18446744073709551615))) (do))
     (return total))
 
-  (fn anhttp3_qpack_enc_encode
-    (doc "Encode an array of anhttp3_header descriptors; returns an owned encode result handle.")
-    (params (enc i64) (stream_id u64)
+  (fn encode_headers_common
+    (params (owner i64) (under i64) (is_conn bool) (stream_id u64)
             (headers (rawptr u8)) (header_count u64))
     (ret i64)
     (effects alloc)
     (safety unsafe)
-    (export c)
-    (let under (call wrap_under enc))
-    (if (le under (const i64 0))
-      (do (return (const i64 0))) (do))
     (let total (call headers_total headers header_count))
     (if (eq total (const u64 18446744073709551615))
       (do (return (const i64 0))) (do))
@@ -1564,7 +1568,7 @@
         (vec.free_u32 spans)
         (return (const i64 0)))
       (do))
-    (if (not (call retain_add enc (const u64 8) body))
+    (if (not (call retain_add owner (const u64 8) body))
       (do
         (bytes.free body)
         (bytes.free outb)
@@ -1572,16 +1576,17 @@
         (return (const i64 0)))
       (do))
     (let bs (bytes.as_string body (const u64 0) total))
-    (let r (call qpack_enc_encode_into under stream_id bs spans outb))
+    (let r (if is_conn
+              (call h3_conn_qpack_enc_encode_into under stream_id bs spans outb)
+              (call qpack_enc_encode_into under stream_id bs spans outb)))
     (let c (call make_encode_carrier_into r outb))
     (vec.free_u32 spans)
     (return c))
 
-  (fn anhttp3_qpack_enc_encode_flat
-    (doc "Encode a header list given as concatenated bytes + 4-u32 spans (mirrors the AnLang API).")
+  (fn anhttp3_qpack_enc_encode
+    (doc "Encode an array of anhttp3_header descriptors; returns an owned encode result handle.")
     (params (enc i64) (stream_id u64)
-            (body (rawptr u8)) (body_len u64)
-            (spans (rawptr u8)) (span_count u64))
+            (headers (rawptr u8)) (header_count u64))
     (ret i64)
     (effects alloc)
     (safety unsafe)
@@ -1589,6 +1594,16 @@
     (let under (call wrap_under enc))
     (if (le under (const i64 0))
       (do (return (const i64 0))) (do))
+    (return (call encode_headers_common enc under (const bool false)
+              stream_id headers header_count)))
+
+  (fn encode_headers_flat_common
+    (params (owner i64) (under i64) (is_conn bool) (stream_id u64)
+            (body (rawptr u8)) (body_len u64)
+            (spans (rawptr u8)) (span_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
     (if (and (ptr.is_null body) (gt body_len (const u64 0)))
       (do (return (const i64 0))) (do))
     (if (gt body_len (call max_input_len))
@@ -1630,7 +1645,7 @@
         (vec.free_u32 sp)
         (return (const i64 0)))
       (do))
-    (if (not (call retain_add enc (const u64 8) hb))
+    (if (not (call retain_add owner (const u64 8) hb))
       (do
         (bytes.free hb)
         (bytes.free outb)
@@ -1638,10 +1653,27 @@
         (return (const i64 0)))
       (do))
     (let bs (bytes.as_string hb (const u64 0) body_len))
-    (let r (call qpack_enc_encode_into under stream_id bs sp outb))
+    (let r (if is_conn
+              (call h3_conn_qpack_enc_encode_into under stream_id bs sp outb)
+              (call qpack_enc_encode_into under stream_id bs sp outb)))
     (let c (call make_encode_carrier_into r outb))
     (vec.free_u32 sp)
     (return c))
+
+  (fn anhttp3_qpack_enc_encode_flat
+    (doc "Encode a header list given as concatenated bytes + 4-u32 spans (mirrors the AnLang API).")
+    (params (enc i64) (stream_id u64)
+            (body (rawptr u8)) (body_len u64)
+            (spans (rawptr u8)) (span_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under enc))
+    (if (le under (const i64 0))
+      (do (return (const i64 0))) (do))
+    (return (call encode_headers_flat_common enc under (const bool false)
+              stream_id body body_len spans span_count)))
 
   (fn anhttp3_qpack_encode_result_free
     (params (id i64))
@@ -2099,6 +2131,254 @@
       (do (return (call rc_invalid))) (do))
     (call h3_cancel_stream under stream_id)
     (return (call rc_ok)))
+
+  ;; ------------------------------------------------------------------
+  ;; Connection internal QPACK encoder
+  ;;
+  ;; The connection owns the encoder used for outbound field sections.
+  ;; These entry points insert/encode with that encoder; queued encoder
+  ;; stream instructions are drained by anhttp3_conn_emit_qpack_enc and
+  ;; peer decoder-stream bytes are applied by anhttp3_conn_recv_stream on
+  ;; the type-0x03 unidirectional stream or by
+  ;; anhttp3_conn_recv_decoder_stream (raw bytes, no type prefix).
+  ;; ------------------------------------------------------------------
+
+  (fn anhttp3_conn_qpack_enc_set_huffman
+    (doc "Enable or disable Huffman coding on the connection internal QPACK encoder.")
+    (params (conn i64) (on bool))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const unit))) (do))
+    (call h3_conn_qpack_enc_set_huffman under on)
+    (return (const unit)))
+
+  (fn anhttp3_conn_qpack_enc_set_auto_insert
+    (doc "Enable or disable automatic dynamic-table insertion on the connection internal QPACK encoder.")
+    (params (conn i64) (on bool))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const unit))) (do))
+    (call h3_conn_qpack_enc_set_auto_insert under on)
+    (return (const unit)))
+
+  (fn anhttp3_conn_qpack_enc_insert_literal
+    (doc "Insert With Literal Name into the connection internal encoder; returns 0 or a QPACK error (514/1).")
+    (params (conn i64) (name (rawptr u8)) (name_len u64)
+            (value (rawptr u8)) (value_len u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null name) (gt name_len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null value) (gt value_len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (or (gt name_len (call max_input_len)) (gt value_len (call max_input_len)))
+      (do (return (call rc_invalid))) (do))
+    (let nb (bytes.new_from_raw name name_len))
+    (if (le nb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (let vb (bytes.new_from_raw value value_len))
+    (if (le vb (const i64 0))
+      (do
+        (bytes.free nb)
+        (return (call rc_no_mem)))
+      (do))
+    (if (not (call retain_add conn (const u64 8) nb))
+      (do
+        (bytes.free nb)
+        (bytes.free vb)
+        (return (call rc_no_mem)))
+      (do))
+    (if (not (call retain_add conn (const u64 8) vb))
+      (do
+        (bytes.free vb)
+        (return (call rc_no_mem)))
+      (do))
+    (let ns (bytes.as_string nb (const u64 0) name_len))
+    (let vs (bytes.as_string vb (const u64 0) value_len))
+    (let er (call h3_conn_qpack_enc_insert_literal under ns vs))
+    (return (cast wrap i64 er)))
+
+  (fn anhttp3_conn_qpack_enc_insert_name_ref_static
+    (doc "Insert With Name Reference (static) into the connection internal encoder.")
+    (params (conn i64) (index u64) (value (rawptr u8)) (value_len u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null value) (gt value_len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt value_len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (let vb (bytes.new_from_raw value value_len))
+    (if (le vb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (if (not (call retain_add conn (const u64 8) vb))
+      (do
+        (bytes.free vb)
+        (return (call rc_no_mem)))
+      (do))
+    (let vs (bytes.as_string vb (const u64 0) value_len))
+    (let er (call h3_conn_qpack_enc_insert_name_ref_static under index vs))
+    (return (cast wrap i64 er)))
+
+  (fn anhttp3_conn_qpack_enc_insert_name_ref_dynamic
+    (doc "Insert With Name Reference (dynamic) into the connection internal encoder.")
+    (params (conn i64) (rel u64) (value (rawptr u8)) (value_len u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null value) (gt value_len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt value_len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (let vb (bytes.new_from_raw value value_len))
+    (if (le vb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (if (not (call retain_add conn (const u64 8) vb))
+      (do
+        (bytes.free vb)
+        (return (call rc_no_mem)))
+      (do))
+    (let vs (bytes.as_string vb (const u64 0) value_len))
+    (let er (call h3_conn_qpack_enc_insert_name_ref_dynamic under rel vs))
+    (return (cast wrap i64 er)))
+
+  (fn anhttp3_conn_qpack_enc_duplicate
+    (doc "Duplicate a connection internal encoder dynamic-table entry.")
+    (params (conn i64) (rel u64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (call rc_invalid))) (do))
+    (let er (call h3_conn_qpack_enc_duplicate under rel))
+    (return (cast wrap i64 er)))
+
+  (fn anhttp3_conn_qpack_enc_insert_count
+    (params (conn i64))
+    (ret u64)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const u64 0))) (do))
+    (return (call h3_conn_qpack_enc_insert_count under)))
+
+  (fn anhttp3_conn_qpack_enc_known_received
+    (doc "Known Received Count of the connection internal QPACK encoder.")
+    (params (conn i64))
+    (ret u64)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const u64 0))) (do))
+    (return (call h3_conn_qpack_enc_known_received under)))
+
+  (fn anhttp3_conn_qpack_enc_capacity
+    (params (conn i64))
+    (ret u64)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const u64 0))) (do))
+    (return (call h3_conn_qpack_enc_capacity under)))
+
+  (fn anhttp3_conn_qpack_enc_blocked_streams
+    (params (conn i64))
+    (ret u64)
+    (effects alloc)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const u64 0))) (do))
+    (return (call h3_conn_qpack_enc_blocked_streams under)))
+
+  (fn anhttp3_conn_recv_decoder_stream
+    (doc "Feed peer QPACK decoder-stream bytes directly (no stream type prefix) into the connection internal encoder.")
+    (params (conn i64) (data (rawptr u8)) (len u64)
+            (res (rawptr-mut u8)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (ptr.is_null res)
+      (do (return (call rc_invalid))) (do))
+    (call zero_recv_result res)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (call rc_invalid))) (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid))) (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid))) (do))
+    (if (eq len (const u64 0))
+      (do
+        (let r0 (call h3_recv_decoder_stream under "" (const u64 0) (const u64 0)))
+        (call fill_recv_result res r0)
+        (return (call rc_ok)))
+      (do))
+    (let hb (bytes.new_from_raw data len))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_mem))) (do))
+    (if (not (call retain_add conn (const u64 8) hb))
+      (do
+        (bytes.free hb)
+        (return (call rc_no_mem)))
+      (do))
+    (let s (bytes.as_string hb (const u64 0) len))
+    (let r (call h3_recv_decoder_stream under s (const u64 0) len))
+    (call fill_recv_result res r)
+    (return (call rc_ok)))
+
+  (fn anhttp3_conn_encode_headers
+    (doc "Encode an array of anhttp3_header descriptors with the connection internal QPACK encoder; returns an owned encode result handle.")
+    (params (conn i64) (stream_id u64)
+            (headers (rawptr u8)) (header_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const i64 0))) (do))
+    (return (call encode_headers_common conn under (const bool true)
+              stream_id headers header_count)))
+
+  (fn anhttp3_conn_encode_headers_flat
+    (doc "Encode concatenated header bytes + 4-u32 spans with the connection internal QPACK encoder; returns an owned encode result handle.")
+    (params (conn i64) (stream_id u64)
+            (body (rawptr u8)) (body_len u64)
+            (spans (rawptr u8)) (span_count u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (let under (call wrap_under conn))
+    (if (le under (const i64 0))
+      (do (return (const i64 0))) (do))
+    (return (call encode_headers_flat_common conn under (const bool true)
+              stream_id body body_len spans span_count)))
 
   ;; ------------------------------------------------------------------
   ;; Connection events

@@ -106,7 +106,7 @@ printf 'huff_dec f1e3c2e5f23a6ba0ab90f4ff\n' | build/anhttp3
 | `conn.anl` | 连接状态机、事件队列、发送构造 |
 | `api.anl` | 薄封装（`h3_conn_open`、成对句柄辅助） |
 | `main.anl` | 行命令测试/判定 CLI |
-| `capi.anl` | C ABI 共享库入口（94 个 `anhttp3_*` 导出符号） |
+| `capi.anl` | C ABI 共享库入口（107 个 `anhttp3_*` 导出符号） |
 
 ### HTTP/3 连接
 
@@ -196,14 +196,15 @@ name-reference API 与可选自动插入（`qpack_enc_set_auto_insert`）。调�
 
 `make lib` 从 `src/capi.anl` 构建 `build/libanhttp3.so`，公共头文件为
 [`include/anhttp3.h`](../include/anhttp3.h)（C11、`extern "C"` 保护、Linux ELF
-x86-64 LP64；`ldd` 只依赖 libc）。导出 94 个 `anhttp3_` 前缀符号，覆盖 varint、
+x86-64 LP64；`ldd` 只依赖 libc）。导出 107 个 `anhttp3_` 前缀符号，覆盖 varint、
 帧解析/构建、SETTINGS 校验、Huffman 编解码、QPACK 解码器/编码器句柄（静态/动态表、
 Huffman、阻塞流恢复/取消、编码器流/解码器流）以及 sans-IO HTTP/3 连接句柄（喂入流
-字节、读取事件、发送帧与控制/QPACK 流）。调用方缓冲 API 采用两段式 size query /
+字节、读取事件、发送帧与控制/QPACK 流，并可通过连接内部 QPACK 编码器插入/编码出站
+头字段及处理对端 decoder stream 更新）。调用方缓冲 API 采用两段式 size query /
 `ANHTTP3_ERR_BUFFER_TOO_SMALL` + 所需长度 / 可选结尾 NUL；有状态的流与连接 emit
 在重试时不推进状态。句柄为单线程对象，AnLang 运行时全局分配无锁（需外部加锁或按线程
 隔离）。`make capi-test` 运行 ctypes 向量测试、与 AnLang CLI 的语料逐行对比（2121
-条 QPACK 解码、885 条连接、492 条编码器用例）和 32 项 C11 冒烟检查。句柄所有权、
+条 QPACK 解码、885 条连接、492 条编码器用例）和 43 项 C11 冒烟检查。句柄所有权、
 缓冲语义、事件/错误 API、线程说明与 C ABI 微基准见
 [`docs/C_API.md`](docs/C_API.md)。
 

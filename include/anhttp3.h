@@ -338,7 +338,47 @@ int64_t anhttp3_conn_fin_stream(int64_t conn, uint64_t stream_id,
 int64_t anhttp3_conn_recv_encoder_stream(int64_t conn, const uint8_t *data,
                                          size_t len,
                                          anhttp3_recv_result *res);
+int64_t anhttp3_conn_recv_decoder_stream(int64_t conn, const uint8_t *data,
+                                         size_t len,
+                                         anhttp3_recv_result *res);
 int64_t anhttp3_conn_cancel_stream(int64_t conn, uint64_t stream_id);
+
+/* Connection internal QPACK encoder (outbound field sections). Peer SETTINGS
+ * must be received first so the peer's QPACK_MAX_TABLE_CAPACITY /
+ * QPACK_BLOCKED_STREAMS limits are applied to the internal encoder.
+ * insert/encode queue encoder-stream instructions drained by
+ * anhttp3_conn_emit_qpack_enc (type 0x02 prefix on first call). Encoded
+ * headers return an owned anhttp3_qpack_encode_result handle. Peer decoder
+ * stream bytes are applied by anhttp3_conn_recv_stream on the type-0x03
+ * unidirectional stream (type prefix included) or directly, without the type
+ * prefix, by anhttp3_conn_recv_decoder_stream. */
+void anhttp3_conn_qpack_enc_set_huffman(int64_t conn, bool on);
+void anhttp3_conn_qpack_enc_set_auto_insert(int64_t conn, bool on);
+int64_t anhttp3_conn_qpack_enc_insert_literal(int64_t conn,
+                                              const uint8_t *name,
+                                              size_t name_len,
+                                              const uint8_t *value,
+                                              size_t value_len);
+int64_t anhttp3_conn_qpack_enc_insert_name_ref_static(int64_t conn,
+                                                      uint64_t index,
+                                                      const uint8_t *value,
+                                                      size_t value_len);
+int64_t anhttp3_conn_qpack_enc_insert_name_ref_dynamic(int64_t conn,
+                                                       uint64_t rel,
+                                                       const uint8_t *value,
+                                                       size_t value_len);
+int64_t anhttp3_conn_qpack_enc_duplicate(int64_t conn, uint64_t rel);
+uint64_t anhttp3_conn_qpack_enc_insert_count(int64_t conn);
+uint64_t anhttp3_conn_qpack_enc_known_received(int64_t conn);
+uint64_t anhttp3_conn_qpack_enc_capacity(int64_t conn);
+uint64_t anhttp3_conn_qpack_enc_blocked_streams(int64_t conn);
+int64_t anhttp3_conn_encode_headers(int64_t conn, uint64_t stream_id,
+                                    const anhttp3_header *headers,
+                                    size_t header_count);
+int64_t anhttp3_conn_encode_headers_flat(int64_t conn, uint64_t stream_id,
+                                         const uint8_t *body, size_t body_len,
+                                         const uint32_t *spans,
+                                         size_t span_count);
 
 /* Queued connection events (idx 0 is the oldest; pop advances). */
 uint64_t anhttp3_conn_event_count(int64_t conn);
