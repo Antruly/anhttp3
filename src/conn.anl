@@ -246,10 +246,35 @@
     (call ev_append_data_base c (vec.data_addr_u32 c) sid data)
     (return (const unit)))
 
+  (fn conn_scratch (params (c i64)) (ret i64) (effects alloc)
+    (let s (call c_get_h c (const u64 35)))
+    (if (le s (const i64 0))
+      (do
+        (set s (vec.new_u32 (const u64 64)))
+        (call c_set_h c (const u64 35) s))
+      (do))
+    (return s))
+
+  (fn ev_reset_spans (params (c i64)) (ret unit) (effects alloc)
+    (let sp (call c_get_h c (const u64 8)))
+    (if (gt sp (const i64 0)) (do (vec.clear_u32 sp)) (do))
+    (let kv (call c_get_h c (const u64 10)))
+    (if (gt kv (const i64 0)) (do (vec.clear_u32 kv)) (do))
+    (call c_set c (const u64 58) (const u64 0))
+    (return (const unit)))
+
   (fn ev_spans_append
     (params (c i64) (spans i64) (hc u64))
     (ret u64)
     (effects alloc)
+    (let spx (call c_get_h c (const u64 8)))
+    (if (eq spans spx)
+      (do
+        (if (gt hc (const u64 0))
+          (do (call c_set c (const u64 58) (bor (call c_get c (const u64 58)) (const u64 1))))
+          (do))
+        (return (const u64 0)))
+      (do))
     (let ebase (call c_get c (const u64 59)))
     (if (eq (vec.len_u32 c) ebase)
       (do
@@ -510,6 +535,7 @@
         (if (ne pin0 (const i64 0)) (do (str.unpin pin0)) (do))
         (let sl0 (vec.set_len_u32 c base))
         (drop sl0)
+        (call ev_reset_spans c)
         (return (const unit)))
       (do))
     (let head (call c_get c (const u64 34)))
@@ -526,7 +552,8 @@
         (let sl1 (vec.set_len_u32 c base))
         (drop sl1)
         (call c_set c (const u64 34) (const u64 0))
-        (call c_set c (const u64 57) (const u64 0)))
+        (call c_set c (const u64 57) (const u64 0))
+        (call ev_reset_spans c))
       (do (call c_set c (const u64 34) nh)))
     (return (const unit)))
 
@@ -632,6 +659,7 @@
         (let sl0 (vec.set_len_u32 c base))
         (drop sl0)
         (call c_set c (const u64 57) (const u64 0))
+        (call ev_reset_spans c)
         (return (make h3_drain_stats (field events (const u64 1))
                   (field headers hc0) (field data_bytes db0))))
       (do))
@@ -673,6 +701,7 @@
     (drop sl1)
     (call c_set c (const u64 34) (const u64 0))
     (call c_set c (const u64 57) (const u64 0))
+    (call ev_reset_spans c)
     (return (make h3_drain_stats (field events evc)
               (field headers hc) (field data_bytes db))))
 
@@ -1286,9 +1315,12 @@
         (set hbuf (bytes.new (add (shl (str.len block) (const u64 2)) (const u64 64))))
         (call c_set_h c (const u64 37) hbuf))
       (do))
+    (let sp0 (call c_get_h c (const u64 8)))
+    (let use_sp0 (and hfree (eq (vec.len_u32 sp0) (const u64 0))))
+    (let spansk0 (if use_sp0 sp0 (call conn_scratch c)))
     (let res (if hfree
-               (call qpack_dec_decode_section_into qdec sid block scratch hbuf)
-               (call qpack_dec_decode_section qdec sid block scratch)))
+               (call qpack_dec_decode_section_into qdec sid block spansk0 hbuf)
+               (call qpack_dec_decode_section qdec sid block spansk0)))
     (let st (get res status))
     (let er (get res err))
     (let body (get res body))
@@ -1307,7 +1339,7 @@
           (do (return (call rr_conn er)))))
       (do))
     (if hfree (do (call c_set c (const u64 57) (const u64 1))) (do))
-    (return (call conn_apply_decoded c si body scratch hc pending_tl)))
+    (return (call conn_apply_decoded c si body spansk0 hc pending_tl)))
 
   (fn conn_finish_push_promise
     (params (c i64) (si u64) (payload string))
@@ -1338,9 +1370,12 @@
         (set hbuf (bytes.new (add (shl (str.len block) (const u64 2)) (const u64 64))))
         (call c_set_h c (const u64 37) hbuf))
       (do))
+    (let sp0 (call c_get_h c (const u64 8)))
+    (let use_sp0 (and hfree (eq (vec.len_u32 sp0) (const u64 0))))
+    (let spansk0 (if use_sp0 sp0 (call conn_scratch c)))
     (let res (if hfree
-               (call qpack_dec_decode_section_into qdec sid block scratch hbuf)
-               (call qpack_dec_decode_section qdec sid block scratch)))
+               (call qpack_dec_decode_section_into qdec sid block spansk0 hbuf)
+               (call qpack_dec_decode_section qdec sid block spansk0)))
     (let rst (get res status))
     (let rer (get res err))
     (let body (get res body))
@@ -1351,7 +1386,7 @@
     (if (eq rst (call qp_blocked))
       (do (return (call rr_conn (call err_qpack_decompression)))) (do))
     (if hfree (do (call c_set c (const u64 57) (const u64 1))) (do))
-    (let sp_start (call ev_spans_append c scratch hc))
+    (let sp_start (call ev_spans_append c spansk0 hc))
     (let spv (call c_get_h c (const u64 8)))
     (let ppl (vec.push_u32 spv (cast wrap u32 (band pid (const u64 4294967295)))))
     (let pph (vec.push_u32 spv (cast wrap u32 (shr pid (const u64 32)))))
@@ -1386,7 +1421,7 @@
     (effects alloc)
     (let sid (call stream_get64 c si (const u64 0)))
     (let qdec (call c_get_h c (const u64 2)))
-    (let scratch (call c_get_h c (const u64 35)))
+    (let scratch (call conn_scratch c))
     (let res (call qpack_dec_resume qdec sid scratch))
     (let st (get res status))
     (let er (get res err))
@@ -2092,8 +2127,6 @@
     (call c_set c (const u64 32) (const u64 0))
     (call c_set c (const u64 33) (const u64 0))
     (call c_set c (const u64 34) (const u64 0))
-    (let scratch (vec.new_u32 (const u64 64)))
-    (call c_set_h c (const u64 35) scratch)
     (call c_set64 c (const u64 40) (const u64 0))
     (call c_set64 c (const u64 42) (const u64 0))
     (call c_set c (const u64 53) (const u64 0))
@@ -2128,7 +2161,8 @@
     (if (ne kvh (const i64 0)) (do (vec.free_u32 kvh)) (do))
     (let outh (call c_get_h c (const u64 12)))
     (if (ne outh (const i64 0)) (do (vec.free_u32 outh)) (do))
-    (vec.free_u32 (call c_get_h c (const u64 35)))
+    (let scr (call c_get_h c (const u64 35)))
+    (if (gt scr (const i64 0)) (do (vec.free_u32 scr)) (do))
     (call conn_ext_free c)
     (let sh (call st_get_handle c (const u64 60)))
     (if (gt sh (const i64 0)) (do (vec.free_u32 sh)) (do))
@@ -3028,17 +3062,33 @@
     (if (gt ph (const i64 0)) (do (vec.free_u32 ph)) (do))
     (return (const unit)))
 
+  ;; Reusable QPACK encode scratch buffer: prefer the decode body buffer when
+  ;; no pending header event references it, else the dedicated scratch handle.
+  (fn conn_enc_buf (params (c i64)) (ret i64) (effects alloc)
+    (if (eq (call c_get c (const u64 57)) (const u64 0))
+      (do
+        (let h (call c_get_h c (const u64 37)))
+        (if (le h (const i64 0))
+          (do
+            (set h (bytes.new (const u64 256)))
+            (call c_set_h c (const u64 37) h))
+          (do))
+        (return h))
+      (do
+        (let h2 (call c_get_h c (const u64 46)))
+        (if (le h2 (const i64 0))
+          (do
+            (set h2 (bytes.new (const u64 256)))
+            (call c_set_h c (const u64 46) h2))
+          (do))
+        (return h2))))
+
   ;; Encode a header list and append a HEADERS frame to the outbound record.
   (fn obs_append_headers_encoded
     (params (c i64) (idx u64) (qpack_sid u64) (body string) (spans i64) (flags_h i64))
     (ret i64)
     (effects alloc)
-    (let hb (call c_get_h c (const u64 46)))
-    (if (le hb (const i64 0))
-      (do
-        (set hb (bytes.new (const u64 256)))
-        (call c_set_h c (const u64 46) hb))
-      (do))
+    (let hb (call conn_enc_buf c))
     (let res (call h3_conn_qpack_enc_encode_into_flags c qpack_sid body spans flags_h hb))
     (let ok (get res ok))
     (let er (get res err))

@@ -495,11 +495,13 @@
       (do
         (if (lt idx (call static_count))
           (do
-            (set nlen (str.len (call static_name idx)))
-            (let a1 (bytes.append_str hb (call static_name idx))) (drop a1)
+            (let snm (call static_name idx))
+            (set nlen (str.len snm))
+            (let a1 (bytes.append_str hb snm)) (drop a1)
             (set voff (bytes.len hb))
-            (set vlen (str.len (call static_value idx)))
-            (let a2 (bytes.append_str hb (call static_value idx))) (drop a2))
+            (let svl (call static_value idx))
+            (set vlen (str.len svl))
+            (let a2 (bytes.append_str hb svl)) (drop a2))
           (do (return (call fls_err (call err_qpack_decompression))))))
       (do
         (if (ge idx base) (do (return (call fls_err (call err_qpack_decompression)))) (do))
